@@ -1,7 +1,7 @@
 {
   "name": "promptcarry",
-  "version": "0.5.0",
-  "description": "Save a named coding checkpoint across Codex, Claude Code and Google Antigravity.",
+  "version": "0.6.0",
+  "description": "Continue in one shared project folder across Codex, Claude Code and Google Antigravity.",
   "bin": { "promptcarry": "promptcarry.cjs" },
   "files": ["promptcarry.cjs", "README.md"],
   "engines": { "node": ">=18.20.0" },

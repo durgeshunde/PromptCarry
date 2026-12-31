@@ -1,14 +1,17 @@
 # PromptCarry
 
-**Start in Codex. Pick up in Claude Code. Finish in Antigravity.**
+**One project folder. Save in one coding assistant and continue in another.**
 
-Save a named, encrypted project summary before you hit a usage limit. Resume by name in another local assistant. PromptCarry finds the original folder, checks large files in place and brings back the decisions, failed tests and next steps.
+PromptCarry stores an encrypted summary and a verified link to the original folder on your machine. All clients edit the same files. Large models, new outputs and uncommitted changes stay where you left them.
 
-| Save in Codex | Resume in Claude Code or Antigravity |
+| Where | Paste in chat |
 | --- | --- |
-| `$promptcarry save "Orbit"` | `/promptcarry resume "Orbit"` |
+| Codex, in your project | `$promptcarry save "Orbit"` |
+| Antigravity, even in another folder | `/promptcarry continue "Orbit"` |
+| Antigravity, before switching back | `/promptcarry save "Orbit"` |
+| Codex, even in the earlier chat | `$promptcarry continue "Orbit"` |
 
-Want to edit a separate copy and bring the changes back? See [Temporary round trip](#temporary-round-trip).
+Claude Code uses the same prompts as Antigravity. You can also say `/promptcarry "Orbit" and continue`. Repeat as often as needed. Wait for a confirmed save before switching. Changes to files on disk are immediately shared, so finish writes in one client before editing in another.
 
 ## Install from chat
 
@@ -38,87 +41,48 @@ PromptCarry requires no npm dependencies, account or daemon. Each AI client uses
 | Claude Code | `~/.claude/skills/promptcarry` | `/promptcarry` |
 | Google Antigravity App, IDE and CLI | `~/.gemini/config/skills/promptcarry` | `/promptcarry` |
 
+**Upgrading from 0.5.0** — Finish any outstanding temporary handoff with the installed 0.5.0 helper before upgrading. The installer stops if it detects unfinished transfer data. It leaves the helper, working copy and journal untouched. Preserve the files and review the [0.5.0 recovery instructions](https://github.com/durgeshunde/PromptCarry/blob/943871990ddc39f7961a81c312cdfa556e34d63a/README.md#commands-and-recovery) if needed. No transfer commands are required for shared-folder work.
+
 **Upgrading from 0.2.x** — Finish active saves and quit old sessions first. Run the command above without a client name. It replaces the managed helpers and encrypts existing revisions in place. Wait for the migration report before restarting your clients. Do not run older downloaded helpers again. They can still write plaintext. If you have important older checkpoints, make a protected backup before upgrading.
 
 For a fresh installation of only one client, append `codex`, `claude` or `antigravity`. The installer refuses to replace unrelated or locally edited skills and rejects redirected skill directories. It stages updates before replacing managed files and tries to restore them on a write error. Use a local filesystem that supports hard links. PromptCarry serializes installs and removals with an empty lock directory. If an interrupted installer leaves `~/.promptcarry-install.lock`, confirm no installer is running and inspect any backup folders before removing that empty directory.
 
-## Temporary round trip
+## How it works
 
-Use this when you want to try edits in a separate folder and bring them back later. Update **all participating clients to 0.5.0 or later** and start fresh sessions after upgrading. Use a dedicated, trusted project folder on the same computer under the same OS user. Save open files to disk and pause other writers before each step.
+1. **Save** in the intended project directory. Pick a unique name. The assistant records the goal, decisions, changed paths, results, failures, constraints and next steps from the visible conversation and local evidence. Save editor buffers to disk first. Check that the helper confirmed a revision and folder link.
+2. **Continue** by name from any local folder under the same OS account. The helper verifies the saved directory identity, reads the latest checkpoint and checks tracked files in place. Each client is instructed to use that folder for commands and file tools. Your IDE may request access. A subprocess cannot switch the parent IDE window or grant itself permissions.
+3. **Save again** from the receiving client. It records what changed using the revision it just loaded. A stale save fails if another client has already published a newer revision. Continue again and reconcile changes before saving.
+4. **Return to the previous conversation** and ask it to continue by name. This performs a fresh lookup even in an old chat. The client should check the live files and discard stale assumptions. PromptCarry cannot replace unsaved editor buffers, rewrite messages, or retrieve another provider's chat history.
 
-| Where | Paste in chat | What happens |
-| --- | --- | --- |
-| Codex in your project | `$promptcarry send "Orbit" to Antigravity using a temporary copy` | Save a summary and make one editable copy of eligible files. |
-| Antigravity in any folder | `/promptcarry receive "Orbit" and continue` | Load the summary and work inside the temporary folder. |
-| Antigravity when finished | `/promptcarry return "Orbit" to Codex` | Submit an updated summary and a list of changes. Stop editing the copy. |
-| Original Codex chat | `$promptcarry receive "Orbit" and continue` | Check for conflicts, import changes, verify, save the new revision and clean up the temporary copy. |
+For a recap without edits, ask for `/promptcarry access "Orbit"`. Use `/promptcarry list` or `$promptcarry history "Orbit"` to find a save. Matching ignores case and normalizes repeated spaces. Names can contain Unicode.
 
-Repeat with the same name. Claude Code also works in either role. The client must be able to run the local helper and access the selected folder. Client names route operations within your account. They do not restrict other programs running as you. The original chat needs a new request to receive the latest work. PromptCarry cannot rewrite conversation history or refresh unsaved editor tabs. Reload stale buffers before editing.
+**Antigravity discovery** — Open a new conversation after upgrading. In the CLI, use `/skills reload` and check `/skills` if PromptCarry is missing. The [shared personal folder](https://antigravity.google/docs/skills/) covers the local App, IDE and CLI. Separate computers and cloud sessions cannot access your local saves automatically.
 
-**What gets copied** — Regular files under the project root, including untracked files and potentially Git-ignored files. The helper skips privately tracked GGUF models even with large copies enabled. It also skips Git metadata, symlinks, multiply linked files, common dependency and cache directories, .env files and several common credential filenames. It omits empty directories. It does not scan file contents for secrets. Check your project before sending. The summary and transfer journal are encrypted. The editable files under `~/.promptcarry/transfers/work-*` are ordinary unencrypted files in a private folder. Normal backups and other programs with access may retain them. Cleanup removes the working copy and journal after successful import. Small encrypted checkpoint revisions remain available.
+## Continue from another folder
 
-**Storage** — The default skips individual files over 64 MiB and stops at 1 GiB total or 25,000 files. Check the skipped counts. Use the shared folder below for multi-gigabyte models. If you explicitly request large copies, `--include-large` on send lifts both byte limits. File count and journal size limits still apply. The helper requests a filesystem clone when supported. Budget for a full copy and staging space, even with cloning. Verification reads file contents and can take time.
+Version 0.6 uses the shared project directory for every handoff. The helper never creates a project copy, imports files or cleans up your working tree. File edits happen directly in the original directory. Use backups or version control for rollback. Checkpoints contain context and optional file metadata.
 
-**Return safety** — The helper compares file contents and permissions against the initial copy. It applies updates and additions, preserves unrelated edits and requires a list of intentional removals. A rename counts as a deletion and an addition. Review changes before receiving and keep the original Git branch checked out. Each replacement is staged separately. The whole import is not atomic. Keep backups of important work. Do not run builds or other writers during import. New excluded files or links in the copy block return. Preserve them separately before retrying.
+For a new link inside a Git repository, `continue` remembers the exact directory where the link was first created. It returns that path as `workingDirectory`, the Git root as `projectRoot` and the latest revision as `base`. Artifact paths remain relative to the repository root. Outside Git both paths refer to the original project directory. Older links retain the directory they recorded, usually the Git root. A moved, replaced or redirected folder blocks continuation. PromptCarry never searches your disk for a similarly named folder.
 
-### Commands and recovery
+To inspect the latest handoff from a terminal, run
 
-Use an installed helper with `node` and its absolute path. For example, the operation after that path can be `transfer-status "Orbit"`. The client names are `codex`, `antigravity` and `claude`.
-
-- `send --from codex --to antigravity` accepts a full [save document](example.json) on stdin from the original folder. To reuse an existing linked revision from any folder, supply only `{"project":"Orbit","base":1}` with the actual current revision. If copying fails after a save, check `status` before retrying. The saved revision may already exist.
-- `receive --as antigravity "Orbit"` locates the working copy. Repeating it during the outbound phase returns the same folder. Use the reported workingDirectory for every edit.
-- `return --from antigravity` takes an updated save document on stdin. Set base to the received revision. List any intentional removals in an additional field such as `"deleted":["old.txt"]`. Optional artifacts add tracking for outputs in the copy. Existing tracking is retained and changed ordinary artifacts are refreshed on import.
-- `transfer-status "Orbit"` reports the phase, counts and up to 100 submitted changes. Only one transfer can be active for a project. Normal saves and shared-folder resume are paused during it.
-- `receive --as codex "Orbit"` imports the ready return. A conflict detected during preflight leaves both versions in place. Review the two versions locally before resolving. For late edits before import, use `reopen --as antigravity "Orbit"` and submit the return again. For an interrupted import or cleanup, check status and retry the same receive after resolving the cause. An interrupted process may leave a lock. Only remove the indicated empty lock directory after confirming no operation is running.
-- `cancel --as codex "Orbit"` removes an unchanged outbound copy. A modified copy must be returned. Finish a transfer before uninstalling. Uninstall retains transfer data.
-
-## Shared-folder handoff
-
-**1 · Codex** — While you still have enough usage for one turn, type
-
-```text
-$promptcarry save this project as "Orbit"
+```sh
+node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" continue "Orbit"
 ```
 
-The assistant writes the goal, progress, decisions, relevant file paths, checks and failures, blockers, constraints and next steps. Look for a confirmed revision before switching.
+The command returns JSON. It does not open an editor. If the shell stays elsewhere after working in the verified folder, `save --original --from antigravity` accepts the usual save JSON on stdin with the returned base. An ordinary CLI `save` stays in the current project. The older `resume` command still returns the repository root and supports historical revisions. Use `continue` for the latest work.
 
-**2 · Claude Code or Antigravity** — Start in any folder on the same computer under the same OS user. To review without editing, type
-
-```text
-/promptcarry access project "Orbit"
-```
-
-Or go straight to work with
-
-```text
-/promptcarry resume "Orbit" and continue from the first unfinished step
-```
-
-**3 · Pass it on** — After a fix in Claude Code, type `/promptcarry save "Orbit"`. In Antigravity, type `/promptcarry resume "Orbit" and continue`. Save in Antigravity with `/promptcarry save "Orbit"`, then return to Codex with `$promptcarry resume "Orbit" and continue`.
-
-**Antigravity discovery** — Open a new conversation. In the CLI, use `/skills reload` and check `/skills` if PromptCarry is missing. Check for higher-priority skills with the same name. The [shared personal folder](https://antigravity.google/docs/skills/) covers the local App, IDE and CLI. Separate remote machines and cloud sessions cannot access your local saves automatically.
-
-Use `/promptcarry list` or `$promptcarry history "Orbit"` to find a save. Names accept spaces and Unicode. Matching ignores case and normalizes repeated spaces.
-
-## Resume from another folder
-
-Version 0.4 records the original folder in an encrypted local link when you save. A named resume can start in an unrelated workspace under the same OS account. The helper checks the path and directory identity, then reports the verified `workingDirectory`. The skill tells the client to use it for subsequent tools. The client may need permission for that folder. A CLI subprocess cannot change its parent shell or silently grant IDE access.
-
-**Existing projects** — A checkpoint from 0.3.x contains only a folder fingerprint. In the original project folder, ask the updated client to `link "Orbit" with PromptCarry` once, or run the following with your installed helper.
+**Existing projects** — Linked saves from 0.4 and 0.5 remain usable. A save without a link, including one from 0.3.x, may need the following command once in the original folder.
 
 ```sh
 node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" link "Orbit"
 ```
 
-Linking checks the original folder and leaves revision history intact. A fresh save there also links the project. New saves skip automatic linking in a home directory or filesystem root. Checkpoints predating directory identity checks need a fresh save. A moved, replaced or redirected folder stops resume. PromptCarry never searches your disk for a similarly named folder.
-
-**Repairing a 0.4.0 link** — If saving succeeded but linking reported a possible secret on an ordinary dated directory, upgrade all clients to 0.4.1 or later. Run the same `link` command above in the original folder, then try `resume` from a different folder. This leaves the saved revision and its tracked files untouched. A file omitted from a previous save needs a new revision to appear in the artifact list. Include the existing paths as well as the new file.
-
-**Round trip** — From another folder, run the installed helper with `resume "Orbit"`. Work in the returned directory. Save from that directory normally. If your terminal remains elsewhere after working in the verified folder, `save --original --from claude` accepts the same JSON on stdin. Supply the revision you resumed as `base`. This option requires a linked project. It never imports the current folder into the project. Every client can resume the new revision.
+Linking checks the folder and leaves revision history intact. A fresh save there also links the project. Automatic linking skips a home directory or filesystem root. Checkpoints predating folder identity checks need a fresh save.
 
 ## Large models and generated files
 
-In shared-folder mode all clients work on the same local files, including untracked outputs. Save changes to disk first. Unsaved editor buffers and files inside remote runtimes are outside the handoff. Add important regular files to the optional `artifacts` array in a save, or ask the assistant to include them.
+All clients work on the same local files, including untracked outputs. Save changes to disk first. Unsaved editor buffers and files inside remote runtimes are outside the handoff. Add important regular files to the optional `artifacts` array in a save, or ask the assistant to include them.
 
 ```json
 {
@@ -126,7 +90,7 @@ In shared-folder mode all clients work on the same local files, including untrac
 }
 ```
 
-These are project-relative paths with forward slashes. Include this field alongside the regular save fields for ordinary paths. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. Artifact tracking alone never copies, versions or restores files. Omitting the field preserves the previous baseline. Supply an updated list to refresh ordinary paths, or an empty array to clear all tracking. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
+These are project-relative paths with forward slashes. Include this field alongside the regular save fields for ordinary paths. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh ordinary paths, or an empty array to clear all tracking. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
 
 ### Track a GGUF model without sharing its filename
 
@@ -175,7 +139,7 @@ node "$pc" run-bound "Orbit" -- node scripts/check.js
 
 Each save is a self-contained summary written by the current assistant and capped at 64 KiB of compact JSON. Include each field once. Use UTF-8. The helper records the Git branch, commit, a workspace fingerprint, and whether it detected tracked edits or untracked files. Git checks are best effort. Ignored files and edits inside submodules are outside this check. PromptCarry uses the Git working tree root or, outside Git, the current folder. It checks the path and, for new saves, a fingerprint of the directory identity. Old saves have only the path check until you save a fresh revision.
 
-- The CLI commands `access`, `load` and ordinary `save` stay in the current workspace and stop on a mismatch. Use `resume` to follow a verified folder link.
+- The CLI commands `access`, `load` and ordinary `save` stay in the current workspace and stop on a mismatch. Use `continue` to follow a verified folder link.
 - For an intentional cross-folder review, run `node promptcarry.cjs review-elsewhere "Orbit"` locally. This prints the checkpoint. Use a new name when starting a separate project in the new folder.
 - The check helps prevent mix-ups. After the helper unlocks the vault, list, history and status can display project names and revision summaries.
 - Each save names the base revision. Only one simultaneous save can publish a given next revision. Older revisions stay available. A cleanup warning after a successful save means a private temporary copy may remain. Check status before retrying.
@@ -184,7 +148,7 @@ Each save is a self-contained summary written by the current assistant and cappe
 
 Update all managed clients together with `node promptcarry.cjs install` from the updated checkout, then start new sessions. A migrated vault stays locked during the update. Older helpers may reject revisions with artifact metadata.
 
-For a normal resume, ask the assistant to resume the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
+For a normal handoff, ask the assistant to continue the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
 
 For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
 
@@ -221,7 +185,7 @@ Start with `node promptcarry.cjs list` and `node promptcarry.cjs history "Orbit"
 
 A blocked revision has been preserved under encryption but fails the current credential or format checks. Recover the task from a clean revision or create a new project with a sanitized summary. If a real credential may have been exposed, revoke or rotate it. This upgrade cannot erase old backups, snapshots, logs or messages already shared with a provider.
 
-This tool cannot see account quotas, recover messages outside the assistant's visible context, or operate once the client has stopped responding. Save early. Shared-folder mode leaves working files in place. Temporary mode copies eligible files. Neither mode copies full chat histories. Keep the original working tree and its untracked files available. Skills are local to the machine and OS account. Hosted chat websites cannot read this directory on their own.
+This tool cannot see account quotas, recover messages outside the assistant's visible context, or operate once the client has stopped responding. Save early. It does not copy working files, full chat histories or uncommitted changes. Keep the original working tree and its untracked files available. Skills are local to the machine and OS account. Hosted chat websites cannot read this directory on their own.
 
 ## Encryption and key recovery
 
@@ -246,7 +210,7 @@ Run from the directory containing the installer, or replace promptcarry.cjs with
 ```sh
 node promptcarry.cjs list
 node promptcarry.cjs status "Orbit"
-node promptcarry.cjs resume "Orbit"
+node promptcarry.cjs continue "Orbit"
 node promptcarry.cjs access "Orbit"
 node promptcarry.cjs history "Orbit"
 node promptcarry.cjs access "Orbit" 1
