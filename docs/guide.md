@@ -16,11 +16,24 @@ The assistant may need permission to run the installer and write to your persona
 
 Use Git and a supported release of Node.js (minimum 18.20). Run this in a directory where you want a new `PromptCarry` folder. For an upgrade from 0.2.x, close old sessions first and read the migration note below.
 
+**macOS / Linux (Terminal):**
+
 ```sh
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry && node PromptCarry/promptcarry.cjs install
 ```
 
+**Windows (PowerShell):**
+
+```powershell
+git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry
+if ($LASTEXITCODE -eq 0) { node .\PromptCarry\promptcarry.cjs install }
+```
+
+Check `git --version` and `node --version` first. Run locally under your normal OS account, not in a cloud sandbox. No administrator access or npm install is needed.
+
 Already downloaded the project? From its root, run `node promptcarry.cjs install`. To upgrade an existing clean clone, run `git pull --ff-only && node promptcarry.cjs install` inside it. See [installation instructions for coding assistants](../AGENTS.md) for verification steps.
+
+On Windows PowerShell, from the clean checkout, use `git pull --ff-only` followed by `if ($LASTEXITCODE -eq 0) { node .\promptcarry.cjs install }` instead of the Bash `&&` command.
 
 PromptCarry requires no npm dependencies, account or daemon. Each AI client uses its own normal sign-in and usage allowance. Start a fresh session in each client. The installer copies itself and a SKILL.md into each default personal skill directory.
 
