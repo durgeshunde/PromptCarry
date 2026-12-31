@@ -38,7 +38,16 @@ description: Save a named handoff or continue a PromptCarry project in its origi
 
 Run the helper locally. A named resume can start from any folder under the same OS user. In a POSIX shell use
 ${command}
-followed by an operation. On Windows PowerShell use the same quoted path, with a single-quoted here-string piped into node for JSON and UTF-8 output encoding. Never bypass the sandbox. Never install packages or upload data to perform a handoff. Never inspect, copy, print or request key material, run Keychain commands directly, or switch to an older helper.
+followed by an operation. On Windows PowerShell use the same quoted path. Do not execute the POSIX heredocs below in PowerShell. For every JSON operation use a single-quoted here-string piped into node, with UTF-8 output encoding. For example:
+
+~~~powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+{"project":"Orbit"}
+'@ | ${command} continue
+~~~
+
+For status, access, resume, link and save, replace continue with the required operation and arguments, and use the corresponding complete JSON payload below. Keep the here-string delimiters on their own lines; encode values as JSON rather than interpolating shell source. Check $LASTEXITCODE after each invocation. Never bypass the sandbox. Never install packages or upload data to perform a handoff. Never inspect, copy, print or request key material, run Keychain commands directly, or switch to an older helper.
 
 ## Local permissions
 
