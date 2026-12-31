@@ -79,9 +79,11 @@ Each save is a self-contained summary written by the current assistant and cappe
 
 ## When a client cannot unlock a checkpoint
 
-Version 0.3.1 can update an existing 0.3.0 installation without unlocking a migrated vault. Run `node promptcarry.cjs install` from the updated checkout, then restart the client in the project's original working folder.
+Version 0.3.2 can update a previous 0.3.x installation without unlocking a migrated vault. Run `node promptcarry.cjs install` from the updated checkout, then restart the client in the project's original working folder.
 
-Run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
+For a normal resume, open the original project folder and ask the assistant to resume the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
+
+For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
 
 ```sh
 node "$HOME/.gemini/config/skills/promptcarry/promptcarry.cjs" doctor
@@ -95,7 +97,8 @@ For Codex or Claude Code, substitute the corresponding folder from the table abo
 | `PC_NO_VAULT` | No initialized vault is visible here. Check that you are on the original computer under the original user. |
 | `PC_KEYCHAIN_ACCESS` or `PC_STORAGE_ACCESS` | If the client offers an approval prompt, review the specific read command. Keep the sandbox enabled. |
 | `PC_KEYCHAIN_DENIED`, `PC_KEYCHAIN_CANCELLED` or `PC_KEYCHAIN_TIMEOUT` | Resolve the prompt locally before trying again. |
-| `PC_KEYCHAIN_NOT_FOUND` or `PC_KEY_FILE_MISSING` | The original key is unavailable to this process. Verify the account and key access before considering a backup. |
+| `PC_KEYCHAIN_NOT_VISIBLE` | A sandbox can hide a valid macOS Keychain item. In 0.3.1 this was `PC_KEYCHAIN_NOT_FOUND`. If prompted, approve the same requested read once. If it still fails, compare the diagnostic in Terminal under the same account. Never reset the key based on this result alone. |
+| `PC_KEY_FILE_MISSING` | The original key is unavailable to this process. Verify the account and key access before considering a backup. |
 | `PC_KEY_MISMATCH`, `PC_KEY_ID_INVALID` or `PC_KEYCHAIN_INVALID` | Stop. Preserve both the vault and original key. Check that they belong together. |
 | `PC_MIGRATION_REQUIRED` | Check the interrupted upgrade instructions below. |
 

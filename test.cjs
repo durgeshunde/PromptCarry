@@ -460,6 +460,9 @@ test('installed examples in every skill use the right helper, valid JSON and cli
     const skill = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
     assert.ok(skill.includes('promptcarry.cjs" doctor'));
     assert.match(skill, /Never retry a denied or cancelled prompt/);
+    assert.match(skill, /PC_KEYCHAIN_NOT_VISIBLE/);
+    assert.match(skill, /run access directly/);
+    assert.match(skill, /For a status-only request, run status alone/);
     const snippets = Array.from(skill.matchAll(/~~~sh\n([^\n]+<<'PC_INPUT')\n([\s\S]*?)\nPC_INPUT\n~~~/g));
     assert.equal(snippets.length, 2);
     for (const [i, [, line, body]] of snippets.entries()) {
@@ -872,6 +875,8 @@ test('macOS restricted status, one authorized read and key mismatch preserve enc
     "const mode=process.env.STUB_RESULT;",
     "if(mode==='ok')return fs.readFileSync('.promptcarry-keys/v1').toString('hex');",
     "if(mode==='invalid')return 'sensitive';",
+    "if(mode==='hidden')throw Object.assign(Error('sensitive'),{status:44,stderr:'sandbox denied sensitive'});",
+    "if(mode==='cancel')throw Object.assign(Error('sensitive'),{status:44,stderr:'user canceled sensitive'});",
     "if(mode==='wrong')return 'aa'.repeat(32);",
     "throw Object.assign(Error('sensitive'),{status:Number(mode),code:mode,stderr:'sensitive'});};",
   ].join('\n'));
@@ -886,7 +891,8 @@ test('macOS restricted status, one authorized read and key mismatch preserve enc
   for (const [mode, code] of [
     ['EPERM', 'PC_KEYCHAIN_ACCESS'], ['36', 'PC_KEYCHAIN_ACCESS'],
     ['51', 'PC_KEYCHAIN_DENIED'], ['128', 'PC_KEYCHAIN_CANCELLED'],
-    ['44', 'PC_KEYCHAIN_NOT_FOUND'], ['ETIMEDOUT', 'PC_KEYCHAIN_TIMEOUT'],
+    ['hidden', 'PC_KEYCHAIN_ACCESS'], ['cancel', 'PC_KEYCHAIN_CANCELLED'],
+    ['44', 'PC_KEYCHAIN_NOT_VISIBLE'], ['ETIMEDOUT', 'PC_KEYCHAIN_TIMEOUT'],
     ['1', 'PC_KEYCHAIN_UNAVAILABLE'], ['wrong', 'PC_KEY_MISMATCH'],
     ['invalid', 'PC_KEYCHAIN_INVALID'],
   ]) {
@@ -909,4 +915,27 @@ test('macOS restricted status, one authorized read and key mismatch preserve enc
   assert.deepEqual(fs.readFileSync(file), original);
   assert.deepEqual(fs.readFileSync(keyFile), key);
   assert.deepEqual(fs.readFileSync(marker), id);
+});
+
+test('a sandbox warning with exit 44 cannot initialize a key or retry a write', (t) => {
+  const { home, opts, raw } = sandbox(t);
+  const hook = path.join(home, 'keychain-hidden.cjs');
+  fs.writeFileSync(hook, [
+    "Object.defineProperty(process,'platform',{value:'darwin'});",
+    "const fs=require('node:fs'),cp=require('node:child_process'),exec=cp.execFileSync;",
+    "cp.execFileSync=(file,args,opts)=>{",
+    "if(file!=='/usr/bin/security')return exec(file,args,opts);",
+    "fs.appendFileSync('calls',args[0]+'\\n');",
+    "throw Object.assign(Error('sensitive'),{status:44,stderr:'sandbox restricted sensitive'});};",
+  ].join('\n'));
+  const result = raw(['save'], JSON.stringify(sample), {
+    env: { ...opts.env, NODE_OPTIONS: '--require "' + hook.replaceAll('\\', '/') + '"' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /PC_KEYCHAIN_ACCESS/);
+  assert.ok(!result.stderr.includes('sensitive'));
+  assert.equal(result.stdout, '');
+  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'find-generic-password\n');
+  assert.deepEqual(fs.readdirSync(path.join(home, '.promptcarry', 'projects')), []);
+  assert.ok(!fs.existsSync(path.join(home, '.promptcarry', 'key-id')));
 });
