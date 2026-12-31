@@ -12,7 +12,7 @@ const vault = path.join(home, '.promptcarry', 'projects');
 const targets = { codex: '.agents', claude: '.claude', antigravity: '.gemini/config' };
 const fields = ['goal', 'progress', 'decisions', 'files', 'checks', 'blockers', 'constraints', 'next'];
 const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const version = '0.4.1';
+const version = '0.4.2';
 const fail = (message) => {
   throw new Error(message);
 };
@@ -82,6 +82,10 @@ PC_INPUT
 ~~~
 
 Replace every example value. Include an optional artifacts array of up to 128 existing project-relative regular file paths for important generated files, large outputs or edited files. Use forward slashes and no descriptions in artifacts. Keep descriptions in files. Do not include secrets or symlinks. Do not read large file bodies. On later saves, refresh the list to reflect intentional changes. Use empty arrays for absent lists. Keep the snapshot self-contained. On a stale revision, reconcile with the latest entry before retrying. Never claim success unless the helper confirms a revision. Report cleanup warnings. If interrupted, check status and the actual saved contents before retrying. Return the project as a JSON-quoted string, revision and a copyable chat command for the destination (use the actual project name): ${examples}. Format suggestions as code for the chat composer, not a terminal. Remind the user that files stay in their workspace.
+
+## Private GGUF tracking
+
+Only on an explicit request to track a model privately, use track-gguf with JSON on stdin, e.g. {"project":"Orbit","base":2}. It preserves the summary and prior artifacts and adds one revision if exactly one untracked GGUF is found under outputs. Do not guess if ambiguous. Never paste a flagged filename in a handoff, tool argument or chat. Do not copy, rename or load weights. Report the revision, artifact count and verification status. On future saves, omit artifacts to preserve all baselines. Nonempty lists retain private references. An empty list clears all tracking.
 
 ## Access, load or resume
 
@@ -920,21 +924,166 @@ function captureArtifacts(root, names) {
     return entry;
   });
 }
+// Private GGUF references contain only project-scoped identifiers and file
+// metadata. The filename is never serialized, printed or placed in a sidecar.
+function ggufIndex(dir, w) {
+  const scope = bindingContext('gguf-v1/' + path.basename(dir), w);
+  const key = crypto.hkdfSync('sha256', vaultKey, Buffer.alloc(0), Buffer.from(scope), 32);
+  const partId = (parent, name) =>
+    crypto.createHmac('sha256', key).update(parent).update('\0').update(name).digest('hex');
+  function identify(relative) {
+    let parent = '';
+    return relative.split('/').map(name => (parent = partId(parent, name)));
+  }
+  const cache = new Map();
+  function resolve(root, ids) {
+    const parts = [];
+    let parent = '';
+    for (const id of ids) {
+      const folder = path.join(root, ...parts);
+      if (!fs.lstatSync(folder).isDirectory()) fail('Invalid folder.');
+      if (!cache.has(parent)) {
+        const entries = new Map();
+        for (const name of fs.readdirSync(folder)) {
+          if (!name.startsWith('.')) entries.set(partId(parent, name), name);
+        }
+        cache.set(parent, entries);
+      }
+      const name = cache.get(parent).get(id);
+      if (!name) return null;
+      parts.push(name);
+      parent = id;
+    }
+    return parts.join('/');
+  }
+  return { identify, resolve };
+}
+function privateModelStat(root, name, checkHeader) {
+  const parts = name.split('/');
+  if (name.length > 4096 || parts.length > 32 || !/\.gguf$/i.test(name) ||
+      /[\\:\x00-\x1f\x7f]/.test(name) || parts.some(p => !p || p.startsWith('.')))
+    fail('Invalid private model path.');
+  let file = root;
+  for (const [i, part] of parts.entries()) {
+    file = path.join(file, part);
+    const st = fs.lstatSync(file);
+    if (i === parts.length - 1 ? !st.isFile() : !st.isDirectory()) fail('Invalid file type.');
+  }
+  const st = fs.lstatSync(file, { bigint: true });
+  if (!st.isFile()) fail('Invalid model file.');
+  if (checkHeader) {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0));
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      const header = Buffer.alloc(8);
+      if (!opened.isFile() || opened.ino !== st.ino || opened.dev !== st.dev ||
+          opened.size !== st.size || opened.mtimeNs !== st.mtimeNs || opened.size < 24n ||
+          fs.readSync(fd, header, 0, 8, 0) !== 8 || header.toString('latin1', 0, 4) !== 'GGUF' ||
+          ![2, 3].includes(header.readUInt32LE(4)))
+        fail('Unexpected GGUF header.');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return { bytes: String(st.size), mtimeNs: String(st.mtimeNs) };
+}
+function untrackedModel(root, known, index) {
+  const pending = ['outputs'];
+  let count = 0, candidate;
+  while (pending.length) {
+    const folder = pending.pop();
+    const target = path.join(root, folder);
+    if (!fs.lstatSync(target).isDirectory()) fail('Invalid outputs folder.');
+    for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+      if (++count > 10000) return null;
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+      const relative = folder + '/' + entry.name;
+      if (entry.isDirectory()) {
+        if (relative.split('/').length >= 32) return null;
+        pending.push(relative);
+      } else if (entry.isFile() && /\.gguf$/i.test(entry.name)) {
+        if (known.has(index.identify(relative).at(-1))) continue;
+        if (candidate) return null;
+        candidate = relative;
+      }
+    }
+  }
+  return candidate;
+}
+function trackModel(dir, latest, input, source) {
+  if (input.base !== latest || !latest) fail('Revision conflict. Check the latest revision first.');
+  if (latest >= Number.MAX_SAFE_INTEGER) fail('Revision limit reached.');
+  const previous = read(dir, latest);
+  const current = enterOriginal(dir, previous.workspace, true);
+  validateWorkspace(current);
+  const items = previous.artifacts || [];
+  if (items.length >= 128) fail('Artifact limit reached.');
+  const index = ggufIndex(dir, current);
+  if (artifactReport(current.root, items, index).some(item => item.state !== 'metadata-match'))
+    fail('Existing artifact metadata differs. Review changes before adding a model.');
+  const known = new Set(items.map(item => (item.privateGGUF || index.identify(item.path)).at(-1)));
+  let name = input.path;
+  if (name === undefined) {
+    try {
+      name = untrackedModel(current.root, known, index);
+    } catch {
+      fail('Cannot inspect the local outputs folder safely. No revision was added.');
+    }
+    if (!name) fail('Expected exactly one untracked GGUF under outputs. Specify a relative path on stdin.');
+  }
+  let metadata;
+  try {
+    metadata = privateModelStat(current.root, name, true);
+  } catch {
+    // System errors can include the full model path.
+    fail('Expected a local regular GGUF v2/v3 model in this project. Check its path, header and permissions.');
+  }
+  const privateGGUF = index.identify(name);
+  if (known.has(privateGGUF.at(-1))) fail('Model is already tracked.');
+  const record = {
+    ...previous, workspace: current, revision: latest + 1, savedAt: new Date().toISOString(), source,
+    artifacts: [...items, { privateGGUF, ...metadata }],
+  };
+  publishRecord(dir, record);
+  return { ...summary(record), artifactCount: record.artifacts.length, bytes: metadata.bytes };
+}
+function publishRecord(dir, record) {
+  const data = JSON.stringify(record);
+  if (Buffer.byteLength(data) > 65536) fail('Checkpoint too large. Keep it under 64 KiB.');
+  privateDir(path.dirname(vault));
+  privateDir(vault);
+  unlock(keyId, !vaultReady());
+  const encrypted = seal(dir, record.revision, Buffer.from(data));
+  privateDir(dir);
+  if (!publish(path.join(dir, record.revision + '.json'), encrypted))
+    fail('Concurrent save. Reload first.');
+}
 function validateArtifacts(items) {
   if (!Array.isArray(items) || items.length > 128) fail('Invalid artifacts.');
   for (const item of items) {
-    allowed(item, ['path', 'bytes', 'mtimeNs']);
-    checkArtifactName(item.path);
+    if (object(item) && Object.hasOwn(item, 'privateGGUF')) {
+      allowed(item, ['privateGGUF', 'bytes', 'mtimeNs']);
+      const ids = item.privateGGUF;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 32 ||
+          ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))
+        fail('Invalid private model reference.');
+    } else {
+      allowed(item, ['path', 'bytes', 'mtimeNs']);
+      checkArtifactName(item.path);
+    }
     if (typeof item.bytes !== 'string' || !/^\d+$/.test(item.bytes) ||
         typeof item.mtimeNs !== 'string' || !/^-?\d+$/.test(item.mtimeNs))
       fail('Invalid artifact metadata.');
   }
 }
-function artifactReport(root, items = []) {
+function artifactReport(root, items = [], index) {
   return items.map(saved => {
-    const entry = { path: saved.path };
+    const ids = saved.privateGGUF;
+    const entry = ids ? { format: 'GGUF', ref: ids.at(-1) } : { path: saved.path };
     try {
-      const live = artifactStat(root, saved.path);
+      const name = ids ? index.resolve(root, ids) : saved.path;
+      const live = ids ? (name && privateModelStat(root, name, false)) : artifactStat(root, name);
       if (!live) return { ...entry, state: 'missing' };
       const same = live.bytes === saved.bytes && live.mtimeNs === saved.mtimeNs;
       return { ...entry, bytes: live.bytes, state: same ? 'metadata-match' : 'changed' };
@@ -1021,6 +1170,7 @@ function run(action, input, source, original = false) {
   const lookup = ['access', 'load', 'resume', 'review-elsewhere'].includes(action);
   allowed(
     input,
+    action === 'track-gguf' ? ['project', 'base', 'path'] :
     action === 'save' ? ['base', 'project', 'artifacts', ...fields] : lookup ? ['project', 'revision'] : ['project'],
   );
   const project = nameOf(input.project);
@@ -1030,6 +1180,7 @@ function run(action, input, source, original = false) {
   // Looking up a new name does not require decrypting unrelated projects.
   if (action === 'status' && !latest) return { project, revision: 0 };
   if (latest || (ready && action === 'save')) unlock(keyId);
+  if (action === 'track-gguf') return trackModel(dir, latest, input, source);
   if (action === 'status') {
     const record = read(dir, latest);
     return { ...summary(record), warnings: warnings(record.workspace, workspace()) };
@@ -1048,6 +1199,14 @@ function run(action, input, source, original = false) {
     const artifacts = input.artifacts === undefined
       ? previous?.artifacts
       : captureArtifacts(current.root, input.artifacts);
+    if (input.artifacts?.length && previous?.artifacts?.some(item => item.privateGGUF)) {
+      const index = ggufIndex(dir, current);
+      const names = new Set(artifacts.map(item => index.identify(item.path).at(-1)));
+      for (const item of previous.artifacts) {
+        if (item.privateGGUF && !names.has(item.privateGGUF.at(-1))) artifacts.push(item);
+      }
+      validateArtifacts(artifacts);
+    }
     const record = {
       project,
       revision: latest + 1,
@@ -1057,15 +1216,7 @@ function run(action, input, source, original = false) {
       ...payload(input, artifacts),
     };
     if (artifacts !== undefined) record.artifacts = artifacts;
-    const data = JSON.stringify(record);
-    if (Buffer.byteLength(data) > 65536) fail('Checkpoint too large. Keep it under 64 KiB.');
-    privateDir(path.dirname(vault));
-    privateDir(vault);
-    unlock(keyId, !vaultReady());
-    const encrypted = seal(dir, record.revision, Buffer.from(data));
-    privateDir(dir);
-    if (!publish(path.join(dir, record.revision + '.json'), encrypted))
-      fail('Concurrent save. Reload first.');
+    publishRecord(dir, record);
     // The checkpoint has committed. A failed optional link cannot turn it into a failed save.
     try {
       if (current.root !== fs.realpathSync(home) && current.root !== path.parse(current.root).root)
@@ -1102,7 +1253,7 @@ function run(action, input, source, original = false) {
   if (action === 'resume') {
     guardPath(now.root);
     result.workingDirectory = now.root;
-    result.artifacts = artifactReport(now.root, record.artifacts);
+    result.artifacts = artifactReport(now.root, record.artifacts, ggufIndex(dir, now));
     result.hasBoundTask = !!statIfPresent(bindingFile('credentials', dir))?.isFile();
   }
   return result;
@@ -1201,7 +1352,7 @@ async function main() {
     return console.log(
       'PromptCarry ' +
         version +
-        '\ninstall [codex|claude|antigravity] · doctor · migrate · uninstall [codex|claude|antigravity] · list · bind-env NAME VARIABLE... -- PROGRAM ARGS · run-bound NAME -- PROGRAM ARGS · unbind-env NAME · status NAME · link NAME · resume NAME [REV] · access NAME [REV] · review-elsewhere NAME [REV] · history NAME · save [--original] [--from codex|claude|antigravity] < checkpoint.json',
+        '\ninstall [codex|claude|antigravity] · doctor · migrate · uninstall [codex|claude|antigravity] · list · bind-env NAME VARIABLE... -- PROGRAM ARGS · run-bound NAME -- PROGRAM ARGS · unbind-env NAME · status NAME · link NAME · track-gguf NAME BASE · resume NAME [REV] · access NAME [REV] · review-elsewhere NAME [REV] · history NAME · save [--original] [--from codex|claude|antigravity] < checkpoint.json',
     );
   if (action === '--version') return console.log(version);
   if (['bind-env', 'run-bound', 'unbind-env'].includes(action))
@@ -1219,7 +1370,7 @@ async function main() {
     return install(action, args[0]);
   }
   if (
-    !['list', 'save', 'link', 'access', 'load', 'resume', 'review-elsewhere', 'status', 'history'].includes(
+    !['list', 'save', 'link', 'track-gguf', 'access', 'load', 'resume', 'review-elsewhere', 'status', 'history'].includes(
       action,
     )
   )
@@ -1234,7 +1385,11 @@ async function main() {
       fail('Invalid source. Use save [--from codex|claude|antigravity] with JSON on stdin.');
     source = args[1];
   }
-  if (action === 'list') {
+  if (action === 'track-gguf' && args.length) {
+    if (args.length !== 2 || !/^[1-9]\d*$/.test(args[1]) || !Number.isSafeInteger(Number(args[1])))
+      fail('Use track-gguf NAME BASE or provide JSON on stdin.');
+    input = { project: args[0], base: Number(args[1]) };
+  } else if (action === 'list') {
     if (args.length) fail('list takes no arguments.');
   } else if (action !== 'save' && args.length) {
     if (args.length > (inputAction ? 2 : 1))

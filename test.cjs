@@ -1204,3 +1204,102 @@ test('path-specific checks still reject embedded, encoded and opaque credentials
   bad(['resume', project], null, /PC_LINK_REQUIRED/);
   assert.equal(ok(['history', project]).length, 1);
 });
+
+function modelFixture(t) {
+  const s = sandbox(t);
+  const cwd = path.join(s.home, 'Documents', 'Codex', '2026-12-30', 'voice-project');
+  const output = path.join(cwd, 'outputs');
+  fs.mkdirSync(output, { recursive: true });
+  const artifacts = ['outputs/a.gguf', 'outputs/b.gguf', 'a.md', 'b.md', 'c.md', 'd.md'];
+  const header = Buffer.alloc(24);
+  header.write('GGUF');
+  header.writeUInt32LE(3, 4);
+  for (const name of artifacts) fs.writeFileSync(path.join(cwd, name), header);
+  s.ok(['save'], sample, { cwd });
+  s.ok(['save', '--from', 'codex'], { ...sample, base: 1, artifacts }, { cwd });
+  return { ...s, cwd, output, artifacts, header };
+}
+
+test('private GGUF tracking extends revision two across clients without recording a rejected filename', t => {
+  const { home, cwd, output, artifacts, header, ok, bad, opts, single } = modelFixture(t);
+  const name = '7RgiB4mJyaUDaxL5kB8bVfDnhS2wN0eY-rollback.gguf';
+  const file = path.join(output, name);
+  fs.writeFileSync(file, header);
+  // Sparse fixture. The test must never read the model body.
+  const size = process.platform === 'win32' ? 4096 : 15190000000;
+  fs.truncateSync(file, size);
+  const before = fs.statSync(file, { bigint: true });
+  const previous = fs.readFileSync(path.join(single(), '2.json'));
+  bad(['save'], { ...sample, base: 2, artifacts: [...artifacts, 'outputs/' + name] }, /Possible secret/, { cwd });
+  ok(['install']);
+  const hook = path.join(home, 'header-only.cjs');
+  fs.writeFileSync(hook, [
+    "const fs=require('node:fs'),open=fs.openSync,read=fs.readSync,full=fs.readFileSync;let fd;",
+    "fs.openSync=(p,...a)=>{let n=open(p,...a);if(String(p).endsWith('.gguf'))fd=n;return n};",
+    "fs.readFileSync=(p,...a)=>{if(String(p).endsWith('.gguf'))throw Error('full read');return full(p,...a)};",
+    "fs.readSync=(n,...a)=>{if(n===fd && (a[2]!==8 || a[3]!==0))throw Error('body read');return read(n,...a)};",
+  ].join('\n'));
+  const env = { ...opts.env, NODE_OPTIONS: (opts.env.NODE_OPTIONS || '') + ' --require "' + hook.replaceAll('\\','/') + '"' };
+  function client(folder, args, options = opts) {
+    const helper = path.join(home,folder,'skills/promptcarry/promptcarry.cjs');
+    const r = spawnSync(process.execPath, [helper,...args], options);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!(r.stdout + r.stderr).includes(name));
+    return JSON.parse(r.stdout);
+  }
+  const added = client('.agents',['track-gguf',project,'2'],{...opts,env});
+  assert.equal(added.revision,3);
+  assert.equal(added.artifactCount,7);
+  assert.equal(added.bytes,String(size));
+  for (const folder of ['.agents','.claude','.gemini/config']) {
+    const out = client(folder,['resume',project]);
+    assert.equal(out.checkpoint.progress,sample.progress);
+    assert.equal(out.latest,3);
+    assert.deepEqual(out.artifacts.slice(0,6).map(x=>x.path),artifacts);
+    assert.equal(out.artifacts.length,7);
+    assert.ok(out.artifacts.every(x=>x.state==='metadata-match'));
+    assert.equal(out.artifacts[6].format,'GGUF');
+    assert.ok(!('path' in out.checkpoint.artifacts[6]));
+  }
+  assert.equal(ok(['resume',project,'2']).artifacts.length,6);
+  assert.deepEqual(fs.readFileSync(path.join(single(),'2.json')),previous);
+  assert.equal(fs.statSync(file,{bigint:true}).mtimeNs,before.mtimeNs);
+  assert.equal(fs.statSync(file).size,size);
+  bad(['track-gguf',project,'2'],null,/Revision conflict/);
+  bad(['track-gguf',project,'3'],null,/exactly one/);
+  bad(['track-gguf'],{project,base:3,path:'outputs/'+name},/already tracked/);
+  ok(['save','--original'],{...sample,base:3,artifacts});
+  assert.equal(ok(['resume',project]).artifacts.length,7);
+  fs.truncateSync(file,100);
+  assert.equal(ok(['resume',project]).artifacts[6].state,'changed');
+  fs.unlinkSync(file);
+  assert.equal(ok(['resume',project]).artifacts[6].state,'missing');
+  ok(['save','--original'],{...sample,base:4,artifacts:[]});
+  assert.deepEqual(ok(['resume',project]).artifacts,[]);
+});
+
+test('GGUF selection stops on ambiguity, excludes unsafe files and protects against stale baselines', t => {
+  const { home, output, header, ok, bad } = modelFixture(t);
+  const cmd = ['track-gguf',project,'2'];
+  bad(cmd,null,/exactly one/);
+  fs.writeFileSync(path.join(output,'candidate.gguf'),Buffer.alloc(64));
+  bad(cmd,null,/GGUF v2/);
+  fs.writeFileSync(path.join(output,'candidate.gguf'),header);
+  fs.writeFileSync(path.join(output,'other.gguf'),header);
+  bad(cmd,null,/exactly one/);
+  fs.writeFileSync(path.join(home,'outside.gguf'),header);
+  if (process.platform!=='win32') {
+    fs.symlinkSync(path.join(home,'outside.gguf'),path.join(output,'link.gguf'));
+    bad(['track-gguf'],{project,base:2,path:'outputs/link.gguf'},/regular GGUF/);
+  }
+  for (const name of ['../outside.gguf','outputs/../outside.gguf','.env','outputs/.hidden.gguf','a.md',null]) {
+    const error=bad(['track-gguf'],{project,base:2,path:name},/regular GGUF/);
+    assert.ok(!error.includes('outside.gguf'));
+  }
+  assert.equal(ok(['history',project]).length,2);
+  const res=ok(['track-gguf'],{project,base:2,path:'outputs/other.gguf'});
+  assert.equal(res.artifactCount,7);
+  fs.appendFileSync(path.join(output,'a.gguf'),'changed');
+  bad(['track-gguf',project,'3'],null,/metadata differs/);
+  assert.equal(ok(['history',project]).length,3);
+});

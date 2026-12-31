@@ -94,7 +94,27 @@ All clients work on the same local files, including untracked outputs. Save chan
 }
 ```
 
-These are project-relative paths with forward slashes. Include this field alongside the regular save fields. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh it, or an empty array to clear it. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
+These are project-relative paths with forward slashes. Include this field alongside the regular save fields for ordinary paths. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh ordinary paths, or an empty array to clear all tracking. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
+
+### Track a GGUF model without sharing its filename
+
+Upgrade every client to 0.4.2 before adding a private model. Older helpers cannot read the new reference type. If the folder is linked and revision 2 is current, run the following from any local folder. Substitute your own project and current revision.
+
+```sh
+node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" track-gguf "Orbit" 2
+```
+
+This adds one revision only when the existing tracked files still match by size and modification time and exactly one untracked `.gguf` candidate exists under `outputs/`. The search skips hidden entries and symlinks and stops on ambiguity or traversal limits. Use automatic selection only when you expect a single untracked model. The helper checks the first eight bytes for GGUF magic and version 2 or 3. It does not validate tensors or test the model.
+
+The new checkpoint keeps the prior summary and files and adds project-specific identifiers for the path components, the size and the modification time. The filename is never stored in this reference. A resume resolves the identifiers against the local directory entries and reports a GGUF reference and state. A renamed file appears missing. This command never copies, renames or edits the model. Normal filename and credential checks still apply to text and ordinary artifacts.
+
+If there are multiple candidates, you can supply a specific project-relative file with JSON on stdin from a trusted local process. Never paste a sensitive filename into chat or a shell command. The following example uses a placeholder.
+
+```json
+{"project":"Orbit","base":2,"path":"models/example.gguf"}
+```
+
+Send that JSON to `node promptcarry.cjs track-gguf` with no arguments after the operation. A selection failure leaves history unchanged. After successful tracking, check the new revision with `resume` before trying another write. Subsequent saves retain private references when the artifact list is omitted or nonempty. An explicit empty list clears all tracking. To refresh a changed private model's baseline, clear tracking and save the desired list again before adding the model privately.
 
 ## Reuse credentials locally
 
