@@ -54,6 +54,8 @@ For a fresh installation of only one client, append `codex`, `claude` or `antigr
 3. **Save again** from the receiving client. It records what changed using the revision it just loaded. A stale save fails if another client has already published a newer revision. Continue again and reconcile changes before saving.
 4. **Return to the previous conversation** and ask it to continue by name. This performs a fresh lookup even in an old chat. The client should check the live files and discard stale assumptions. PromptCarry cannot replace unsaved editor buffers, rewrite messages, or retrieve another provider's chat history.
 
+**Who can edit?** After you continue a project, Codex, Claude Code and Antigravity can each use their own tools to create, rewrite, rename and delete files within the work you request. The previous author's name records who saved the summary. It grants no special role. Each app and the operating system still enforce their own permissions. PromptCarry cannot override them. Changes on disk take effect immediately, even if a later checkpoint save fails.
+
 For a recap without edits, ask for `/promptcarry access "Orbit"`. Use `/promptcarry list` or `$promptcarry history "Orbit"` to find a save. Matching ignores case and normalizes repeated spaces. Names can contain Unicode.
 
 **Antigravity discovery** — Open a new conversation after upgrading. In the CLI, use `/skills reload` and check `/skills` if PromptCarry is missing. The [shared personal folder](https://antigravity.google/docs/skills/) covers the local App, IDE and CLI. Separate computers and cloud sessions cannot access your local saves automatically.
@@ -91,6 +93,12 @@ All clients work on the same local files, including untracked outputs. Save chan
 ```
 
 These are project-relative paths with forward slashes. Include this field alongside the regular save fields for ordinary paths. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh ordinary paths, or an empty array to clear all tracking. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
+
+### Save after deleting a tracked file
+
+Ask the active client to save. It should record intentional deletions in the summary and retain tracking for unrelated files. If a save failed after the edit, retry only the checkpoint. Never repeat the deletion.
+
+For the CLI, include `"removedArtifacts":["outputs/old.mp4"]` alongside the usual save fields. Omit `artifacts` for this operation. The helper verifies that each listed file was tracked and is now missing. It removes only the specified entries from the next revision and preserves the other baselines, including private references. This operation never deletes files. For a full refresh, use `artifacts` with the complete list of remaining ordinary files instead.
 
 ### Track a GGUF model without sharing its filename
 
@@ -150,6 +158,10 @@ Update all managed clients together with `node promptcarry.cjs install` from the
 
 For a normal handoff, ask the assistant to continue the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
 
+**A save is blocked** — Starting with 0.6.1, a save blocked by Keychain visibility or storage permissions before checkpoint publication can report `PC_SAVE_NOT_COMMITTED`. The installed instructions tell the assistant to use the client's native approval prompt once for the identical save, including the same input and base revision. Your save request is sufficient to start that process. The helper cannot approve itself or show the host's permission dialog directly. A denied or cancelled prompt stops the attempt.
+
+If publication may have started, check the latest revision before trying again. If another client saved first, reload the current checkpoint and reconcile the changes. Never advance the base just to make a retry succeed.
+
 For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
 
 ```sh
@@ -162,9 +174,9 @@ For Codex or Claude Code, substitute the corresponding folder from the table abo
 | --- | --- |
 | `PC_UNLOCK_OK` | This process can unlock the vault. Run `status` for the project in its original folder. If only the client fails, check its account, home directory and local permission prompts. |
 | `PC_NO_VAULT` | No initialized vault is visible here. Check that you are on the original computer under the original user. |
-| `PC_KEYCHAIN_ACCESS` or `PC_STORAGE_ACCESS` | If the client offers an approval prompt, review the specific read command. Keep the sandbox enabled. |
+| `PC_KEYCHAIN_ACCESS` or `PC_STORAGE_ACCESS` | If the client offers an approval prompt, review the specific read or requested save. Keep the sandbox enabled. |
 | `PC_KEYCHAIN_DENIED`, `PC_KEYCHAIN_CANCELLED` or `PC_KEYCHAIN_TIMEOUT` | Resolve the prompt locally before trying again. |
-| `PC_KEYCHAIN_NOT_VISIBLE` | A sandbox can hide a valid macOS Keychain item. In 0.3.1 this was `PC_KEYCHAIN_NOT_FOUND`. If prompted, approve the same requested read once. If it still fails, compare the diagnostic in Terminal under the same account. Never reset the key based on this result alone. |
+| `PC_KEYCHAIN_NOT_VISIBLE` | A sandbox can hide a valid macOS Keychain item. In 0.3.1 this was `PC_KEYCHAIN_NOT_FOUND`. For a read or a save marked `PC_SAVE_NOT_COMMITTED`, review the native prompt for that operation. If it still fails, compare the diagnostic in Terminal under the same account. Never reset the key based on this result alone. |
 | `PC_KEY_FILE_MISSING` | The original key is unavailable to this process. Verify the account and key access before considering a backup. |
 | `PC_KEY_MISMATCH`, `PC_KEY_ID_INVALID` or `PC_KEYCHAIN_INVALID` | Stop. Preserve both the vault and original key. Check that they belong together. |
 | `PC_MIGRATION_REQUIRED` | Check the interrupted upgrade instructions below. |

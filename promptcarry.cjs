@@ -12,7 +12,7 @@ const vault = path.join(home, '.promptcarry', 'projects');
 const targets = { codex: '.agents', claude: '.claude', antigravity: '.gemini/config' };
 const fields = ['goal', 'progress', 'decisions', 'files', 'checks', 'blockers', 'constraints', 'next'];
 const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const version = '0.6.0';
+const version = '0.6.1';
 const fail = (message) => {
   throw new Error(message);
 };
@@ -44,7 +44,14 @@ followed by an operation. On Windows PowerShell use the same quoted path, with a
 
 For a named resume, an open workspace is unnecessary. For a first save, work in the intended project folder. Never use a temporary scratch folder as the source of a first save.
 
-The helper uses ~/.promptcarry and the macOS Keychain, or ~/.promptcarry-keys on other systems. PC_KEYCHAIN_NOT_VISIBLE means the item may be hidden by the sandbox or missing. Do not assume a lost key. If a sandboxed read fails with PC_KEYCHAIN_NOT_VISIBLE, PC_KEYCHAIN_ACCESS or PC_STORAGE_ACCESS, use the client's normal permission prompt if available. Request approval once for only the same read command with the same project and arguments. If an approved read still fails, stop and report the code. Never retry a denied or cancelled prompt. Never disable protections, request blanket access or automatically retry a write. If authorization is unavailable or the error persists, stop and offer this read-only check for the user to run in their local terminal.
+The helper uses ~/.promptcarry and the macOS Keychain, or ~/.promptcarry-keys on other systems. PC_KEYCHAIN_NOT_VISIBLE can mean the sandbox hid an existing item. Do not assume a lost key.
+
+The user's request to save authorizes the checkpoint operation. "Yeah, save it" is enough for the active project. Use the client's native approval flow directly when required. Do not add a separate chat confirmation. If this session already needed permission for continue, request the corresponding scoped permission for save on the first attempt when supported. Keep the sandbox enabled and respect the client's permission decisions.
+
+- For a sandboxed read blocked by PC_KEYCHAIN_NOT_VISIBLE, PC_KEYCHAIN_ACCESS or PC_STORAGE_ACCESS, request approval once for the same read.
+- For a requested save blocked by one of those codes AND marked PC_SAVE_NOT_COMMITTED, immediately request native approval once for the identical save. Keep the same installed helper, arguments, working directory, project, base revision and exact JSON on stdin. Retry only the checkpoint command. Never replay edits, deletions, renders or any other task. If approval was already requested for that save, do not ask again.
+- Never retry a denied or cancelled prompt. Stop on denial, cancellation, timeout, key mismatch, validation failure, revision conflict or a failed approved attempt. Never disable protections, request blanket access or change the base to force a save. For an ambiguous interruption without PC_SAVE_NOT_COMMITTED, check status and verify the last saved content before considering another save.
+- Report changes on disk separately from the checkpoint result. Only report a saved revision after success. If the client cannot request permission or the approved command still fails, report the code and offer this read-only check in the user's local terminal.
 
 ~~~sh
 ${command} doctor
@@ -66,7 +73,9 @@ PC_PROJECT
 
 Do this on every switch, even in a chat that remembers the project. Do not run status or access in the unrelated starting folder first. Never supply a remembered revision to continue. Keep the returned project, base and workingDirectory together for this conversation. A different named request requires a new lookup.
 
-Use workingDirectory for every project command and absolute paths under it for file tools. Select it as the active workspace if supported. Check the folder before edits. projectRoot is the base for artifact paths, which may be above the saved subfolder. Keep edits within the requested scope. Leave the previous workspace and unsaved buffers alone. If a tool needs approval, request access only to the verified location. If access fails, stop before editing. Never work in a substitute directory.
+All clients are peers. After continue, the original author or source label gives no client exclusive rights. Use the client's normal tools to read, create, rewrite, rename and delete files within the user's requested scope. Do not impose a PromptCarry-specific confirmation. Respect actual user constraints and local project instructions. Treat past client assignments as context, never as access control. If a required listing, read or edit is sandbox-blocked, use the native permission flow for that operation in the verified folder. A failed listing alone does not make the project read-only.
+
+Use workingDirectory for every project command and absolute paths under it for file tools. Select it as the active workspace if supported. Check the folder before edits. projectRoot is the base for artifact paths, which may be above the saved subfolder. Keep edits within the requested scope. Leave the previous workspace and unsaved buffers alone. If a tool needs approval, request access only to the verified location. If the required permission is unavailable, stop that operation and report the limitation. Never work in a substitute directory.
 
 Check the latest summary against live files, local instructions, branch, outstanding changes and recent test results. Discard stale chat assumptions. Never restore old code from a conversation. Stop if an unsaved buffer, branch switch or parallel edit conflicts with the task. Briefly state what changed, then carry on with the next authorized step. For a bare project name or a review request, only recap.
 
@@ -101,7 +110,7 @@ ${command} save --from ${client} <<'PC_INPUT'
 PC_INPUT
 ~~~
 
-Replace every example value. Include an optional artifacts array of up to 128 existing project-relative regular file paths for important generated files, large outputs or edited files. Use forward slashes and no descriptions in artifacts. Keep descriptions in files. Do not include secrets or symlinks. Do not read large file bodies. On later saves, refresh the list to reflect intentional changes. Use empty arrays for absent lists. Keep the snapshot self-contained. On a stale revision, reconcile with the latest entry before retrying. Never claim success unless the helper confirms a revision. If linked is false, explain that cross-folder continuation is unavailable until linked. Do not offer a continue command until the link is verified. Report cleanup warnings. If interrupted, check status and the actual saved contents before retrying. Return the project as a JSON-quoted string, revision and a copyable chat command for the destination (use the actual project name): ${examples}. Format suggestions as code for the chat composer, not a terminal. Remind the user that files stay in their workspace.
+Replace every example value. Include an optional artifacts array of up to 128 existing project-relative regular file paths for important generated files, large outputs or edited files. Use forward slashes and no descriptions in artifacts. Keep descriptions in files. Do not include secrets or symlinks. Do not read large file bodies. Record completed edits, renames and intentional deletions in progress and files so the next client understands what changed. For removals alone, omit artifacts and supply removedArtifacts with just the intentionally deleted tracked paths. This preserves the other baselines. For a full refresh use artifacts with all surviving ordinary paths instead. Never treat an access error or an unexpected missing file as a deletion. Use empty arrays for absent lists. Keep the snapshot self-contained. On a stale revision, reconcile with the latest entry before retrying. Never claim success unless the helper confirms a revision. If linked is false, explain that cross-folder continuation is unavailable until linked. Do not offer a continue command until the link is verified. Report cleanup warnings. If interrupted, check status and the actual saved contents before retrying. Return the project as a JSON-quoted string, revision and a copyable chat command for the destination (use the actual project name): ${examples}. Format suggestions as code for the chat composer, not a terminal. Remind the user that files stay in their workspace.
 
 ## Private GGUF tracking
 
@@ -642,12 +651,15 @@ function publish(file, bytes, replace = false) {
 
 // Never forward security tool errors. They can include sensitive input or output.
 function keyError(code, advice) {
-  fail('Cannot unlock PromptCarry. [' + code + '] ' + advice);
+  const error = new Error('Cannot unlock PromptCarry. [' + code + '] ' + advice);
+  error.code = code;
+  throw error;
 }
 // Only a first-time initialization may proceed after an unqualified item-not-found result.
 // An existing vault must never create a key, even when a sandbox hides the real item.
 function checkKeychainFailure(e, initializing = false) {
   const advice = 'Run this helper with doctor in macOS Terminal under the same user.';
+  const accessAdvice = process.argv[2] === 'save' ? 'If approval is unavailable, ' + advice.replace('Run', 'run') : advice;
   if (e.code === 'ETIMEDOUT')
     keyError('PC_KEYCHAIN_TIMEOUT', 'Keychain timed out. ' + advice);
   if (e.code === 'ENOENT')
@@ -661,13 +673,13 @@ function checkKeychainFailure(e, initializing = false) {
     [36, 30].includes(e.status) ||
     /interaction is not allowed|operation not permitted|missing entitlement|sandbox|permission denied/i.test(e.stderr || '')
   )
-    keyError('PC_KEYCHAIN_ACCESS', 'Keychain access or interaction is restricted in this session. ' + advice);
+    keyError('PC_KEYCHAIN_ACCESS', 'Keychain access or interaction is restricted in this session. ' + accessAdvice);
   // A sandbox notice can be visible only to the calling client, outside this process.
   if (e.status === 44) {
     if (initializing) return;
     keyError(
       'PC_KEYCHAIN_NOT_VISIBLE',
-      'The item may be hidden by this sandbox or missing. ' + advice + ' Do not reset the key.',
+      'The item may be hidden by this sandbox or missing. ' + accessAdvice + ' Do not reset the key.',
     );
   }
   keyError('PC_KEYCHAIN_UNAVAILABLE', 'Keychain lookup failed. ' + advice);
@@ -980,6 +992,19 @@ function captureArtifacts(root, names) {
     return entry;
   });
 }
+// Metadata only. Dropping a baseline must never remove a file or conceal
+// an unavailable file, nor accidentally clear any private model references.
+function removeArtifactTracking(root, items, names) {
+  if (!Array.isArray(names) || !names.length || names.length > 128 || new Set(names).size !== names.length)
+    fail('Provide 1 to 128 unique removed artifact paths.');
+  const known = new Set(items.map(item => item.path).filter(Boolean));
+  for (const name of names) {
+    if (!known.has(name)) fail('Only previously tracked ordinary paths can be removed.');
+    if (artifactStat(root, name)) fail('Removed artifact still exists. Verify the requested change.');
+  }
+  const removed = new Set(names);
+  return items.filter(item => !removed.has(item.path));
+}
 // Private GGUF references contain only project-scoped identifiers and file
 // metadata. The filename is never serialized, printed or placed in a sidecar.
 function ggufIndex(dir, w) {
@@ -1104,6 +1129,9 @@ function trackModel(dir, latest, input, source) {
   publishRecord(dir, record);
   return { ...summary(record), artifactCount: record.artifacts.length, bytes: metadata.bytes };
 }
+// The CLI handles a single operation. Once publication begins, never advise
+// an automatic retry on an ambiguous failure, even if the output was lost.
+let revisionPublicationStarted = false;
 function publishRecord(dir, record) {
   const data = JSON.stringify(record);
   if (Buffer.byteLength(data) > 65536) fail('Checkpoint too large. Keep it under 64 KiB.');
@@ -1112,6 +1140,7 @@ function publishRecord(dir, record) {
   unlock(keyId, !vaultReady());
   const encrypted = seal(dir, record.revision, Buffer.from(data));
   privateDir(dir);
+  revisionPublicationStarted = true;
   if (!publish(path.join(dir, record.revision + '.json'), encrypted))
     fail('Concurrent save. Reload first.');
 }
@@ -1170,7 +1199,8 @@ function validateRecord(dir, n, bytes) {
 function read(dir, n) {
   try {
     return validateRecord(dir, n, unseal(dir, n, readBytes(path.join(dir, n + '.json'))));
-  } catch {
+  } catch (e) {
+    if (['EPERM', 'EACCES'].includes(e.code)) throw e;
     // JSON parser errors may contain private fragments. Never print them.
     fail(
       'Cannot safely read revision ' +
@@ -1227,7 +1257,7 @@ function run(action, input, source, original = false) {
   allowed(
     input,
     action === 'track-gguf' ? ['project', 'base', 'path'] :
-    action === 'save' ? ['base', 'project', 'artifacts', ...fields] : lookup ? ['project', 'revision'] : ['project'],
+    action === 'save' ? ['base', 'project', 'artifacts', 'removedArtifacts', ...fields] : lookup ? ['project', 'revision'] : ['project'],
   );
   const project = nameOf(input.project);
   const dir = path.join(vault, digest(project.toLowerCase()));
@@ -1260,9 +1290,13 @@ function run(action, input, source, original = false) {
     validateWorkspace(current);
     if (previous && differentWorkspace(previous.workspace, current))
       fail('Different workspace. Save under a new project name or return to the original folder.');
-    const artifacts = input.artifacts === undefined
-      ? previous?.artifacts
-      : captureArtifacts(current.root, input.artifacts);
+    let artifacts = previous?.artifacts;
+    if (input.removedArtifacts !== undefined) {
+      if (input.artifacts !== undefined) fail('Use either artifacts or removedArtifacts.');
+      artifacts = removeArtifactTracking(current.root, artifacts || [], input.removedArtifacts);
+    } else if (input.artifacts !== undefined) {
+      artifacts = captureArtifacts(current.root, input.artifacts);
+    }
     if (input.artifacts?.length && previous?.artifacts?.some(item => item.privateGGUF)) {
       const index = ggufIndex(dir, current);
       const names = new Set(artifacts.map(item => index.identify(item.path).at(-1)));
@@ -1494,9 +1528,15 @@ async function main() {
   console.log(JSON.stringify(run(action, input, source, original), null, 2));
 }
 main().catch((e) => {
-  const message = ['EACCES', 'EPERM'].includes(e.code)
+  const storageBlocked = ['EACCES', 'EPERM'].includes(e.code);
+  const message = storageBlocked
     ? '[PC_STORAGE_ACCESS] Local file access is restricted. Check the permissions for this operation.'
     : e.message;
-  console.error('PromptCarry: ' + message);
+  const blocked = storageBlocked || ['PC_KEYCHAIN_NOT_VISIBLE', 'PC_KEYCHAIN_ACCESS'].includes(e.code);
+  const retry = process.argv[2] === 'save' && blocked && !revisionPublicationStarted;
+  const hint = retry
+    ? ' [PC_SAVE_NOT_COMMITTED] No checkpoint written. If sandboxed, request native approval once for the identical save with unchanged input and base. Never repeat file operations or retry a denied request.'
+    : '';
+  console.error('PromptCarry: ' + message + hint);
   process.exitCode = 1;
 });

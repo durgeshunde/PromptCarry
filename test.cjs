@@ -464,6 +464,11 @@ test('installed examples in every skill use the right helper, valid JSON and cli
     assert.ok(!skill.includes('send --from'));
     assert.match(skill, /Never retry a denied or cancelled prompt/);
     assert.match(skill, /PC_KEYCHAIN_NOT_VISIBLE/);
+    assert.match(skill, /PC_SAVE_NOT_COMMITTED/);
+    assert.match(skill, /native approval once for the identical save/);
+    assert.match(skill, /Never replay edits/);
+    assert.match(skill, /All clients are peers/);
+    assert.ok(!skill.includes('or automatically retry a write'));
     assert.match(skill, /run access directly/);
     assert.match(skill, /For a status-only request, run status alone/);
     const snippets = Array.from(skill.matchAll(/~~~sh\n([^\n]+<<'PC_INPUT')\n([\s\S]*?)\nPC_INPUT\n~~~/g));
@@ -1403,4 +1408,115 @@ test('retired copy commands cannot start transfers and pending 0.5.0 edits survi
   fs.unlinkSync(journal);
   ok(['install']);
   assert.equal(ok(['continue', project]).base, 1);
+});
+
+test('installed clients can save after a deletion and a sandbox-hidden Keychain without duplicating work', t => {
+  const { tmp: home, codex, antigravity, claude, call, env } = clients(t);
+  call(script, ['install']);
+  const cwd = path.join(home, 'studio');
+  fs.mkdirSync(cwd);
+  const names = Array.from({ length: 14 }, (_, i) => 'Output ' + i + '.mp4');
+  for (const name of names) fs.writeFileSync(path.join(cwd, name), 'fixture');
+  call(codex, ['save', '--from', 'codex'], { ...sample, artifacts: names }, true, cwd);
+  const start = call(antigravity, ['continue', project]);
+  assert.equal(start.artifacts.length, 14);
+  const removed = path.join(start.workingDirectory, names[0]);
+  fs.unlinkSync(removed);
+  const hook = path.join(home, 'keychain-save.cjs');
+  fs.writeFileSync(hook, [
+    "Object.defineProperty(process,'platform',{value:'darwin'});",
+    "const fs=require('node:fs'),cp=require('node:child_process'),exec=cp.execFileSync;",
+    "cp.execFileSync=(file,args,options)=>{",
+    "if(file!=='/usr/bin/security')return exec(file,args,options);",
+    "fs.appendFileSync('calls',args[0]+'\\n');",
+    "if(args[0]!=='find-generic-password') throw Error('unexpected key operation');",
+    "const mode=process.env.STUB_RESULT;",
+    "if(mode==='ok')return fs.readFileSync('.promptcarry-keys/v1').toString('hex');",
+    "if(mode==='wrong')return 'aa'.repeat(32);",
+    "throw Object.assign(Error('sensitive'),{status:Number(mode),stderr:'sensitive'});};",
+  ].join('\n'));
+  const args = [antigravity, 'save', '--original', '--from', 'antigravity'];
+  const input = JSON.stringify({ ...sample, base: start.base, removedArtifacts: [names[0]],
+    progress: 'Removed the requested export', files: [names[0] + ' intentionally deleted'] });
+  const attempt = mode => spawnSync(process.execPath, args, {
+    input, cwd: home, encoding: 'utf8',
+    env: { ...env, STUB_RESULT: mode, NODE_OPTIONS: '--require "' + hook.replaceAll('\\', '/') + '"' },
+  });
+  for (const [mode, code, retry] of [
+    ['44', 'PC_KEYCHAIN_NOT_VISIBLE', true], ['36', 'PC_KEYCHAIN_ACCESS', true],
+    ['51', 'PC_KEYCHAIN_DENIED', false], ['128', 'PC_KEYCHAIN_CANCELLED', false],
+    ['wrong', 'PC_KEY_MISMATCH', false],
+  ]) {
+    fs.writeFileSync(path.join(home, 'calls'), '');
+    const r = attempt(mode);
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.ok(r.stderr.includes(code), r.stderr);
+    assert.equal(r.stderr.includes('PC_SAVE_NOT_COMMITTED'), retry);
+    assert.ok(!r.stderr.includes(names[0]) && !r.stderr.includes('sensitive'));
+    assert.equal(fs.readFileSync(path.join(home,'calls'),'utf8'), 'find-generic-password\n');
+  }
+  const before = call(codex, ['continue', project]);
+  assert.equal(before.base, 1);
+  assert.equal(before.artifacts[0].state, 'missing');
+  const approved = attempt('ok');
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(JSON.parse(approved.stdout).revision, 2);
+  const again = attempt('ok');
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /Revision conflict/);
+  assert.doesNotMatch(again.stderr, /PC_SAVE_NOT_COMMITTED/);
+  for (const client of [codex, claude]) {
+    const back = call(client, ['continue', project]);
+    assert.equal(back.base, 2);
+    assert.equal(back.checkpoint.source, 'antigravity');
+    assert.match(back.checkpoint.files[0], /intentionally deleted/);
+    assert.deepEqual(back.artifacts.map(a => a.path), names.slice(1));
+    assert.ok(back.artifacts.every(a => a.state === 'metadata-match'));
+  }
+  assert.ok(!fs.existsSync(removed));
+  assert.equal(call(codex, ['history', project]).length, 2);
+});
+
+test('removedArtifacts changes metadata only and rejects live, unknown or ambiguous paths', t => {
+  const { home, ok, bad } = sandbox(t);
+  const cwd = path.join(home, 'project');
+  fs.mkdirSync(cwd);
+  const file = path.join(cwd, 'output');
+  fs.writeFileSync(file, 'data');
+  ok(['save'], { ...sample, artifacts: ['output'] }, { cwd });
+  const save = ['save', '--original'];
+  const update = { ...sample, base: 1, removedArtifacts: ['output'] };
+  bad(save, update, /still exists/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'data');
+  fs.unlinkSync(file);
+  bad(save, { ...update, removedArtifacts: ['unknown'] }, /previously tracked/);
+  bad(save, { ...update, removedArtifacts: ['output', 'output'] }, /unique/);
+  bad(save, { ...update, artifacts: [] }, /either/);
+  assert.equal(ok(['status', project]).revision, 1);
+  assert.equal(ok(save, update).revision, 2);
+  assert.deepEqual(ok(['continue', project]).artifacts, []);
+});
+
+test('storage approval hints only apply before checkpoint publication, never to ambiguous results', t => {
+  const { home, ok, bad, opts } = sandbox(t);
+  const cwd = path.join(home, 'project');
+  fs.mkdirSync(cwd);
+  ok(['save'], sample, { cwd });
+  const hook = path.join(home, 'storage-denial.cjs');
+  fs.writeFileSync(hook, [
+    "const fs=require('node:fs'),read=fs.readFileSync,link=fs.linkSync;",
+    "const deny=()=>{throw Object.assign(Error('restricted'),{code:'EPERM'})};",
+    "fs.readFileSync=(file,...rest)=>{if(process.env.STAGE==='read' && String(file).endsWith('1.json')) deny();return read(file,...rest)};",
+    "fs.linkSync=(a,b)=>{link(a,b);if(String(b).endsWith('2.json')) deny()};",
+  ].join('\n'));
+  const config = stage => ({ env: { ...opts.env, STAGE: stage,
+    NODE_OPTIONS: (opts.env.NODE_OPTIONS || '') + ' --require "' + hook.replaceAll('\\', '/') + '"' } });
+  const args = ['save', '--original'];
+  const update = { ...sample, base: 1 };
+  assert.match(bad(args, update, /PC_STORAGE_ACCESS/, config('read')), /PC_SAVE_NOT_COMMITTED/);
+  assert.equal(ok(['status', project]).revision, 1);
+  assert.doesNotMatch(bad(args, update, /PC_STORAGE_ACCESS/, config('publish')), /PC_SAVE_NOT_COMMITTED/);
+  assert.equal(ok(['status', project]).revision, 2);
+  bad(args, update, /Revision conflict/);
 });
