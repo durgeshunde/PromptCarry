@@ -16,3 +16,25 @@ Use this procedure when the user asks to install or upgrade PromptCarry. A reque
 | Google Antigravity | `~/.gemini/config/skills/promptcarry` |
 
 For development, run `node --test test.cjs`. The suite uses isolated temporary home directories.
+
+## Shell-specific verification
+
+Detect the actual local OS and shell before choosing commands. On macOS/Linux use Terminal (Bash or Zsh); on Windows use PowerShell, not Bash heredocs or Windows PowerShell 5.1 `&&`. Check `git --version` and `node --version` first. Follow the matching clone and upgrade commands in the README. Stop on a failed clone or pull.
+
+Windows PowerShell verification (from the checkout):
+
+```powershell
+$expected = node .\promptcarry.cjs --version
+if ($LASTEXITCODE -ne 0) { throw 'Source version check failed' }
+foreach ($folder in @('.agents/skills/promptcarry', '.claude/skills/promptcarry', '.gemini/config/skills/promptcarry')) {
+  $dir = Join-Path $HOME $folder
+  if (!(Test-Path -LiteralPath (Join-Path $dir 'SKILL.md') -PathType Leaf)) { throw "Missing skill: $dir" }
+  $helper = Join-Path $dir 'promptcarry.cjs'
+  if (!(Test-Path -LiteralPath $helper -PathType Leaf)) { throw "Missing helper: $dir" }
+  $actual = node $helper --version
+  if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw "Version check failed: $dir" }
+  Write-Output "$folder : $actual"
+}
+```
+
+For a single-client install, verify only that client's folder. On macOS/Linux use the same relative paths under `$HOME`, checking both files and running `node "$HOME/<relative-folder>/promptcarry.cjs" --version` for each requested client.
