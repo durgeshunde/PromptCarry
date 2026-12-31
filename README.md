@@ -16,9 +16,22 @@ Install https://github.com/durgeshunde/PromptCarry for Codex, Claude Code and An
 
 Prefer a terminal? Use Git and Node.js 18.20 or newer.
 
+**macOS / Linux (Terminal):**
+
 ```sh
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry && node PromptCarry/promptcarry.cjs install
 ```
+
+**Windows (PowerShell):**
+
+```powershell
+git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry
+if ($LASTEXITCODE -eq 0) { node .\PromptCarry\promptcarry.cjs install }
+```
+
+Check `git --version` and `node --version` first. Run locally under your normal OS account, not in a cloud sandbox. No administrator access or npm install is needed.
+
+On Windows PowerShell, from the clean checkout, use `git pull --ff-only` followed by `if ($LASTEXITCODE -eq 0) { node .\promptcarry.cjs install }` instead of the Bash `&&` command.
 
 Start fresh chats after installation. Already installed? Run `git pull --ff-only && node promptcarry.cjs install` from your clean checkout. [Check upgrade instructions first](docs/guide.md#install-from-a-terminal) if you have an unfinished 0.5.0 transfer or older plaintext saves.
 
