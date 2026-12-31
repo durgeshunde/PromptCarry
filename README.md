@@ -80,6 +80,8 @@ node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" link "Orbit"
 
 Linking checks the original folder and leaves revision history intact. A fresh save there also links the project. New saves skip automatic linking in a home directory or filesystem root. Checkpoints predating directory identity checks need a fresh save. A moved, replaced or redirected folder stops resume. PromptCarry never searches your disk for a similarly named folder.
 
+**Repairing a 0.4.0 link** — If saving succeeded but linking reported a possible secret on an ordinary dated directory, upgrade all clients to 0.4.1. Run the same `link` command above in the original folder, then try `resume` from a different folder. This leaves the saved revision and its tracked files untouched. A file omitted from a previous save needs a new revision to appear in the artifact list. Include the existing paths as well as the new file.
+
 **Round trip** — From another folder, run the installed helper with `resume "Orbit"`. Work in the returned directory. Save from that directory normally. If your terminal remains elsewhere after working in the verified folder, `save --original --from claude` accepts the same JSON on stdin. Supply the revision you resumed as `base`. This option requires a linked project. It never imports the current folder into the project. Every client can resume the new revision.
 
 ## Large models and generated files
@@ -92,7 +94,7 @@ All clients work on the same local files, including untracked outputs. Save chan
 }
 ```
 
-These are project-relative paths with forward slashes. Include this field alongside the regular save fields. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh it, or an empty array to clear it. Keep secrets out of file names and exclude symlinks.
+These are project-relative paths with forward slashes. Include this field alongside the regular save fields. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh it, or an empty array to clear it. Keep secrets out of file names and exclude symlinks. Version 0.4.1 checks path components individually for opaque tokens and recognizes structured model filenames. Known credential patterns remain blocked. Keep long paths in `artifacts` and use short descriptions in the handoff text.
 
 ## Reuse credentials locally
 

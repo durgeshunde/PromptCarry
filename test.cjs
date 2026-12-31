@@ -1128,3 +1128,79 @@ test('one project cannot substitute another encrypted link or credential binding
   bad(['resume','Two'],null,/PC_FOLDER_CHANGED/);
   assert.equal(ok(['resume','One']).checkpoint.project,'One');
 });
+
+test('dated project paths link automatically and can repair an existing revision in place', (t) => {
+  const { home, ok, bad, single } = sandbox(t);
+  const cwd = path.join(home, 'Users', 'demo', 'Documents', 'Codex', '2026-12-30', 'realtime-voice-chat');
+  fs.mkdirSync(cwd, { recursive: true });
+  const artifacts = ['outputs/model-a.gguf', 'outputs/model-b.gguf', 'a.md', 'b.md', 'c.md', 'd.md'];
+  fs.mkdirSync(path.join(cwd, 'outputs'));
+  for (const name of artifacts) fs.writeFileSync(path.join(cwd, name), 'test');
+  ok(['save'], sample, { cwd });
+  ok(['save'], { ...sample, base: 1, artifacts }, { cwd });
+  assert.equal(ok(['resume', project]).workingDirectory, fs.realpathSync(cwd));
+  const folder = path.join(home, '.promptcarry', 'folders', path.basename(single()));
+  const checkpoint = path.join(single(), '2.json');
+  const before = fs.readFileSync(checkpoint);
+  fs.unlinkSync(folder); // Emulate the missing link after a 0.4.0 false positive.
+  bad(['resume', project], null, /PC_LINK_REQUIRED/);
+  bad(['link', project], null, /Different workspace/);
+  assert.equal(ok(['link', project], null, { cwd }).revision, 2);
+  const resumed = ok(['resume', project]);
+  assert.equal(resumed.latest, 2);
+  assert.equal(resumed.artifacts.length, 6);
+  assert.ok(resumed.artifacts.every(entry => entry.state === 'metadata-match'));
+  assert.equal(resumed.workingDirectory, fs.realpathSync(cwd));
+  assert.deepEqual(fs.readFileSync(checkpoint), before);
+  assert.ok(!fs.readFileSync(folder).includes('realtime-voice-chat'));
+});
+
+test('versioned model slugs work as artifact paths without exempting free-form prose', (t) => {
+  const { home, ok, bad } = sandbox(t);
+  const cwd = path.join(home, 'models');
+  const names = [
+    'outputs/Qwen3-4B-Instruct-2507-Abliterated-MLX-4bit-rollback.gguf',
+    'outputs/Qwen3.5-27B-4bit-Instruct-Abliterated-Original-Backup-Q4_K_M.safetensors',
+    'outputs/2026-12-30/Release_Candidate_Original_Qwen3_4B_Quantized_v2/weights.bin',
+  ];
+  for (const name of names) {
+    const file = path.join(cwd, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'test');
+  }
+  ok(['save'], { ...sample, files: names, artifacts: names }, { cwd });
+  assert.deepEqual(ok(['resume', project]).artifacts.map(a => a.path), names);
+  ok(['save', '--original'], { ...sample, base: 1, files: names });
+  assert.deepEqual(ok(['resume', project]).checkpoint.files, names);
+  const opaque = '7RgiB4mJyaUDaxL5kB8bVfDnhS2wN0eY';
+  for (const fields of [{ goal: opaque }, { files: [opaque] }, { checks: ['password:', 'demo'] }]) {
+    bad(['save'], { ...sample, base: 2, ...fields, artifacts: names }, /Possible secret/, { cwd });
+  }
+  assert.equal(ok(['history', project]).length, 2);
+});
+
+test('path-specific checks still reject embedded, encoded and opaque credentials without echoes', (t) => {
+  const { home, raw, bad, ok } = sandbox(t);
+  const cwd = path.join(home, 'Documents', 'repo');
+  fs.mkdirSync(cwd, { recursive: true });
+  for (const part of [
+    'token=demo', 'api_key%3Ddemo', 'ghp_1234567890abcdef',
+    '7RgiB4mJyaUDaxL5kB8bVfDnhS2wN0eY',
+    Buffer.from('password=demo').toString('base64url'),
+  ]) {
+    const name = 'outputs/' + part + '/model.gguf';
+    const result = raw(['save'], JSON.stringify({ ...sample, artifacts: [name] }), { cwd });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Possible secret/);
+    assert.ok(!result.stderr.includes(part));
+  }
+  const sensitive = path.join(cwd, 'token=demo');
+  fs.mkdirSync(sensitive);
+  const saved = raw(['save'], JSON.stringify(sample), { cwd: sensitive });
+  assert.equal(saved.status, 0);
+  assert.match(saved.stderr, /automatic folder link failed/);
+  assert.ok(!saved.stderr.includes('token=demo'));
+  bad(['link', project], null, /Possible secret/, { cwd: sensitive });
+  bad(['resume', project], null, /PC_LINK_REQUIRED/);
+  assert.equal(ok(['history', project]).length, 1);
+});

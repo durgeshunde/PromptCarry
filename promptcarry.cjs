@@ -12,7 +12,7 @@ const vault = path.join(home, '.promptcarry', 'projects');
 const targets = { codex: '.agents', claude: '.claude', antigravity: '.gemini/config' };
 const fields = ['goal', 'progress', 'decisions', 'files', 'checks', 'blockers', 'constraints', 'next'];
 const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const version = '0.4.0';
+const version = '0.4.1';
 const fail = (message) => {
   throw new Error(message);
 };
@@ -388,7 +388,7 @@ const credentialPatterns = [
   /:\/\/[^/\s?#@]+@|(?:hooks\.slack\.com\/services|discord(?:app)?\.com\/api\/webhooks)\/\S+/i,
   /\beyJ[\w-]+\.[\w-]+\.[\w-]+/,
 ];
-function suspicious(text) {
+function explicitCredential(text) {
   if (credentialPatterns.some((pattern) => pattern.test(text))) return true;
   // Inspect a single layer of common base64 and base64url wrappers.
   for (const [encoded] of text.matchAll(/[A-Za-z0-9+/_-]{12,}={0,2}/g)) {
@@ -396,11 +396,31 @@ function suspicious(text) {
     if (!decoded.includes('\ufffd') && credentialPatterns.some((pattern) => pattern.test(decoded)))
       return true;
   }
-  // Catch opaque, unlabelled tokens while allowing common Git and checksum references.
-  for (const [word] of text.matchAll(/[A-Za-z0-9+/_=-]{32,}/g)) {
-    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(word)) continue;
-    if (/[a-z]/.test(word) && /[A-Z]/.test(word) && /\d/.test(word) && new Set(word).size >= 16)
-      return true;
+  return false;
+}
+// A long model slug can consist entirely of words, version numbers and format
+// labels. Only apply this exception to the opaque-token heuristic in typed paths.
+function structuredSlug(word) {
+  const parts = word.split(/[-_]+/).filter(Boolean);
+  return parts.length >= 2 && parts.every(part =>
+    part.length <= 24 &&
+    /^(?:[A-Za-z]{1,18}\d{0,8}[a-zA-Z]{0,4}|\d{1,12}[a-zA-Z]{0,6})$/.test(part) &&
+    (part.match(/[a-z][A-Z]/g) || []).length <= 2
+  );
+}
+function suspicious(text, isPath) {
+  if (explicitCredential(text)) return true;
+  // '/' is valid base64 in prose but separates components in a filesystem path.
+  // Inspect the whole path above AND each component to retain encoded-key checks.
+  const pieces = isPath ? text.split(/[\\/]/) : [text];
+  for (const piece of pieces) {
+    if (isPath && explicitCredential(piece)) return true;
+    for (const [word] of piece.matchAll(/[A-Za-z0-9+/_=-]{32,}/g)) {
+      if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(word)) continue;
+      if (isPath && structuredSlug(word)) continue;
+      if (/[a-z]/.test(word) && /[A-Z]/.test(word) && /\d/.test(word) && new Set(word).size >= 16)
+        return true;
+    }
   }
   return false;
 }
@@ -414,14 +434,14 @@ function matchesSplitPattern(text) {
   }
   return false;
 }
-function guard(text) {
+function guard(text, isPath = false) {
   let view = text;
   for (let i = 0; i < 3; i++) {
     view = view
       .normalize('NFKC')
       .replace(/\p{Cf}/gu, '')
       .replace(/\\(["'])/g, '$1');
-    if (suspicious(view) || (view.includes('\n') && matchesSplitPattern(view)))
+    if (suspicious(view, isPath) || (view.includes('\n') && matchesSplitPattern(view)))
       fail('Possible secret. Omit credential values and summarize the task in your own words.');
     // Decode ASCII escapes for inspection only. Stray percent signs must not disable decoding.
     const decoded = view.replace(/%([a-f0-9]{2})|\\u00([a-f0-9]{2})|\\x([a-f0-9]{2})/gi, (_, a, b, c) =>
@@ -430,6 +450,10 @@ function guard(text) {
     if (view === decoded) break;
     view = decoded;
   }
+}
+function guardPath(value) {
+  if (/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) fail('Invalid path.');
+  guard(value, true);
 }
 function nameOf(v) {
   const name = safeText(v).normalize('NFC').replace(/\s+/gu, ' ');
@@ -462,22 +486,27 @@ function allowed(v, keys) {
   if (!object(v) || Object.keys(v).some((k) => !keys.includes(k)))
     fail('Unexpected fields or invalid JSON object.');
 }
-function payload(input) {
+function payload(input, artifacts = []) {
   const output = {};
-  function clean(v) {
+  const paths = new Set(artifacts.map(item => item.path));
+  function clean(v, field) {
     const s = safeText(v);
-    guard(s);
+    if (field === 'files' && paths.has(s)) guardPath(s);
+    else guard(s);
     return s;
   }
   for (const f of fields) {
     if (f === 'goal' || f === 'progress') output[f] = clean(input[f]);
     else {
       if (!Array.isArray(input[f]) || (f === 'next' && !input[f].length)) fail('Expected list: ' + f);
-      output[f] = input[f].map(clean);
+      output[f] = input[f].map(value => clean(value, f));
     }
   }
   // Check the boundary between fields and list entries as well.
-  guard([input.project, ...Object.values(output).flat()].join('\n'));
+  const combined = [input.project, ...Object.values(output).flat()].join('\n');
+  // Individual entries were already checked above. Preserve cross-entry rules
+  // without treating a validated file reference as a free-form token again.
+  guard(combined, paths.size > 0);
   return output;
 }
 function revisions(dir) {
@@ -503,7 +532,8 @@ function validateWorkspace(w) {
     if (w[key] !== null) {
       if (typeof w[key] !== 'string' || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(w[key]))
         fail('Invalid Git metadata.');
-      guard(w[key]);
+      if (key === 'repo') guardPath(w[key]);
+      else guard(w[key]);
     }
   }
   if (
@@ -828,7 +858,7 @@ function bindingContext(kind, w) {
 }
 function projectLink(dir, w, root) {
   const file = bindingFile('folders', dir, true);
-  guard(root);
+  guardPath(root);
   if (digest(root) !== w.location || !w.folderId || folderId(root) !== w.folderId)
     fail('Cannot verify the original folder.');
   const bytes = seal(dir, bindingContext('folder', w), Buffer.from(root));
@@ -842,7 +872,7 @@ function linkedRoot(dir, w) {
     if (!path.isAbsolute(root) || /[\x00-\x1f\x7f]/.test(root) || digest(root) !== w.location ||
         !w.folderId || !fs.lstatSync(root).isDirectory() || fs.realpathSync(root) !== root ||
         folderId(root) !== w.folderId) fail('Invalid folder.');
-    guard(root);
+    guardPath(root);
     return root;
   } catch (e) {
     if (['EPERM', 'EACCES'].includes(e.code)) throw e;
@@ -866,7 +896,7 @@ function checkArtifactName(name) {
       name.split('/').some(p => !p || p === '.' || p === '..' ||
         /^(?:\.git|\.promptcarry(?:-keys)?|\.env(?:\..*)?|.*\.(?:pem|key|p12))$/i.test(p)))
     fail('Expected a non-sensitive relative artifact path with forward slashes.');
-  guard(name);
+  guardPath(name);
 }
 function artifactStat(root, name) {
   checkArtifactName(name);
@@ -929,7 +959,7 @@ function validateRecord(dir, n, bytes) {
     fail('Invalid metadata.');
   validateWorkspace(record.workspace);
   if (record.artifacts !== undefined) validateArtifacts(record.artifacts);
-  payload(record);
+  payload(record, record.artifacts);
   return record;
 }
 function read(dir, n) {
@@ -1015,17 +1045,18 @@ function run(action, input, source, original = false) {
     validateWorkspace(current);
     if (previous && differentWorkspace(previous.workspace, current))
       fail('Different workspace. Save under a new project name or return to the original folder.');
+    const artifacts = input.artifacts === undefined
+      ? previous?.artifacts
+      : captureArtifacts(current.root, input.artifacts);
     const record = {
       project,
       revision: latest + 1,
       savedAt: new Date().toISOString(),
       source,
       workspace: current,
-      ...payload(input),
+      ...payload(input, artifacts),
     };
-    if (input.artifacts !== undefined)
-      record.artifacts = captureArtifacts(current.root, input.artifacts);
-    else if (previous?.artifacts) record.artifacts = previous.artifacts;
+    if (artifacts !== undefined) record.artifacts = artifacts;
     const data = JSON.stringify(record);
     if (Buffer.byteLength(data) > 65536) fail('Checkpoint too large. Keep it under 64 KiB.');
     privateDir(path.dirname(vault));
@@ -1069,7 +1100,7 @@ function run(action, input, source, original = false) {
   if (n !== latest) notes.push('Historical checkpoint. Review the latest revision before continuing.');
   const result = { checkpoint: record, latest, warnings: notes };
   if (action === 'resume') {
-    guard(now.root);
+    guardPath(now.root);
     result.workingDirectory = now.root;
     result.artifacts = artifactReport(now.root, record.artifacts);
     result.hasBoundTask = !!statIfPresent(bindingFile('credentials', dir))?.isFile();
