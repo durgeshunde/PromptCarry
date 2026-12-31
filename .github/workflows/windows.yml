@@ -1,0 +1,23 @@
+name: Windows compatibility
+on:
+  push:
+    branches: [test/windows-062]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify native runtime
+        run: |
+          node -p "process.platform + ' ' + process.version"
+          git --version
+      - name: Test installed helpers in a shared folder
+        run: node --test --test-name-pattern="continue by name|installed clients resume|continue keeps the exact" test.cjs
+      - name: Run complete suite
+        if: success() || failure()
+        run: node --test test.cjs
