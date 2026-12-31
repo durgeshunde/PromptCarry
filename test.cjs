@@ -1574,3 +1574,74 @@ test('invalid tracked renames fail without publishing a revision or touching fil
   assert.equal(ok(['status', project]).revision, 1);
   assert.equal(fs.readFileSync(path.join(cwd, 'new'), 'utf8'), 'a');
 });
+
+test('case-only artifact renames verify exact directory-entry casing', t => {
+  const { home, ok, bad } = sandbox(t);
+  const cwd = path.join(home, 'case-work');
+  fs.mkdirSync(path.join(cwd, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'draft.txt'), 'draft');
+  fs.writeFileSync(path.join(cwd, 'sub', 'clip.txt'), 'clip');
+  fs.writeFileSync(path.join(cwd, 'keep.txt'), 'keep');
+  ok(['save'], { ...sample, artifacts: ['draft.txt', 'sub/clip.txt', 'keep.txt'] }, { cwd });
+
+  const reject = (renamedArtifacts, base, pattern) =>
+    bad(['save', '--original'], { ...sample, base, renamedArtifacts }, pattern);
+
+  // Identical spelling or unmoved file must fail.
+  reject([{ from: 'draft.txt', to: 'draft.txt' }], 1, /untracked destination/);
+  reject([{ from: 'draft.txt', to: 'Draft.txt' }], 1, /source still exists/);
+
+  // Real case-only file and parent-directory renames must succeed.
+  fs.renameSync(path.join(cwd, 'draft.txt'), path.join(cwd, 'Draft.txt'));
+  fs.renameSync(path.join(cwd, 'sub'), path.join(cwd, 'Sub'));
+  fs.appendFileSync(path.join(cwd, 'keep.txt'), '!');
+
+  // Wrong destination casing must fail even on case-insensitive APFS/NTFS.
+  reject([{ from: 'draft.txt', to: 'DRAFT.TXT' }], 1, /destination missing/);
+
+  ok(['save', '--original'], {
+    ...sample,
+    base: 1,
+    renamedArtifacts: [
+      { from: 'draft.txt', to: 'Draft.txt' },
+      { from: 'sub/clip.txt', to: 'Sub/clip.txt' },
+    ],
+  });
+  const loaded = ok(['continue', project]);
+  assert.deepEqual(
+    loaded.artifacts.map((a) => [a.path, a.state]),
+    [
+      ['Draft.txt', 'metadata-match'],
+      ['Sub/clip.txt', 'metadata-match'],
+      ['keep.txt', 'changed'],
+    ],
+  );
+  assert.equal(ok(['access', project, '1'], null, { cwd }).checkpoint.artifacts[0].path, 'draft.txt');
+
+  // Deleted file with case-changed target must fail.
+  fs.unlinkSync(path.join(cwd, 'Draft.txt'));
+  reject([{ from: 'Draft.txt', to: 'draft.txt' }], 2, /destination missing/);
+
+  // On case-sensitive filesystems, live source + destination together must fail.
+  fs.mkdirSync(path.join(cwd, 'dup'));
+  fs.writeFileSync(path.join(cwd, 'dup', 'both.txt'), 'one');
+  ok(['save', '--original'], { ...sample, base: 2, artifacts: ['dup/both.txt'] });
+  try {
+    fs.writeFileSync(path.join(cwd, 'dup', 'Both.txt'), 'two', { flag: 'wx' });
+  } catch (e) {
+    if (e.code === 'EEXIST') return; // Case-insensitive filesystem cannot hold both entries.
+    throw e;
+  }
+  reject([{ from: 'dup/both.txt', to: 'dup/Both.txt' }], 3, /source still exists/);
+});
+
+test('installed SKILL.md configures UTF-8 stdin and stdout for Windows PowerShell', t => {
+  const { call, codex, claude, antigravity } = clients(t);
+  call(script, ['install']);
+  for (const helper of [codex, claude, antigravity]) {
+    const text = fs.readFileSync(path.join(path.dirname(helper), 'SKILL.md'), 'utf8');
+    assert.match(text, /\$utf8NoBom = \[System\.Text\.UTF8Encoding\]::new\(\$false\)/);
+    assert.match(text, /\$OutputEncoding = \$utf8NoBom/);
+    assert.match(text, /\[Console\]::OutputEncoding = \$utf8NoBom/);
+  }
+});

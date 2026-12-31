@@ -108,7 +108,7 @@ Move the file in your project first. Ask your assistant to save the rename, or i
 }
 ```
 
-The helper checks that the old tracked path is gone and that the new path is an existing, untracked regular file. It captures metadata at the new path and keeps the other baselines, including private references. This records your declared move. It does not move files or compare their contents. Use ordinary project-relative paths. For case-only moves where both spellings resolve, supply a full refreshed list instead.
+The helper checks that the old tracked path is gone and that the new path is an existing, untracked regular file. It captures metadata at the new path and keeps the other baselines, including private references. This records your declared move. It does not move files or compare their contents. Use ordinary project-relative paths. Case-only moves (for example `draft.txt` to `Draft.txt`) are verified against exact directory-entry casing, including on case-insensitive APFS and NTFS volumes.
 
 You can include `removedArtifacts` for other files in the same save. Omit `artifacts` when using either incremental field. For an unexpected missing file, investigate before updating its tracking.
 
@@ -180,9 +180,18 @@ For a normal handoff, ask the assistant to continue the named project. The helpe
 
 If publication may have started, check the latest revision before trying again. If another client saved first, reload the current checkpoint and reconcile the changes. Never advance the base just to make a retry succeed.
 
-For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
+For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity.
 
 ```sh
+node "$HOME/.gemini/config/skills/promptcarry/promptcarry.cjs" doctor
+```
+
+On Windows PowerShell, the same command works, or run it with UTF-8 output encoding if project output includes non-ASCII text:
+
+```powershell
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
 node "$HOME/.gemini/config/skills/promptcarry/promptcarry.cjs" doctor
 ```
 
@@ -222,7 +231,7 @@ This tool cannot see account quotas, recover messages outside the assistant's vi
 The helper encrypts the entire record in memory using AES-256-GCM, a random 32-byte vault key, a fresh random 12-byte nonce per revision and a 16-byte authentication tag. The format, project directory and revision number are authenticated. The files under `~/.promptcarry/projects` retain the old `.json` suffix for compatibility with directory listings. Their contents are binary. Filesystem observers can still see hashes of project names, revision counts, sizes and timestamps. Guessable names can be matched to their hashes. File deletion and rollback of a whole vault are outside the protection provided here.
 
 - **macOS** uses the Keychain item with service `org.promptcarry.v1` and account `promptcarry`. The helper sends the generated key to the system security tool on stdin. It will not fall back to a file if Keychain access fails.
-- **Other systems** use a separate key file at `~/.promptcarry-keys/v1`. On Unix the helper checks ownership and requires private permissions on the directory and file. On Windows, restrict access using your account permissions. A copy of the whole home directory can include both the key and the data.
+- **Other systems** use a separate key file at `~/.promptcarry-keys/v1`. On Unix the helper checks ownership and requires private permissions on the directory and file. On Windows, the key file relies on your Windows user-profile ACLs rather than Windows Credential Manager or DPAPI (a deliberate zero-dependency tradeoff); verify account permissions on shared machines. A copy of the whole home directory can include both the key and the data.
 - **Recovery** requires the original key and the whole `~/.promptcarry` directory, including `key-id`. Keep the key backup separate and protected. A missing or mismatched key stops vault access. Reinstalling cannot recover a lost key. Never paste key material into chat, shell commands or a repository.
 
 ## Credential checks and sharing
@@ -255,3 +264,5 @@ Run `node promptcarry.cjs uninstall` to remove all managed skills, or `node prom
 ## Development
 
 Run `node --test test.cjs` with Git and Node installed. Tests use temporary home directories and separate processes. The macOS Keychain protocol test uses a stub. No model calls, real Keychain entries or credentials are needed. The installed helpers work offline after deleting the original download. To uninstall later, run an installed copy with the uninstall command.
+
+**CI & Windows desktop scope** — GitHub Actions runs `node --test test.cjs` across `ubuntu-latest`, `macos-latest` and `windows-latest` on pushes to `main`, pull requests and manual dispatch. CI verifies `node`, `git`, `promptcarry.cjs` and the automated suite; it does not test live Codex, Claude Code or Antigravity permission prompts on Windows 10/11 desktop apps. After installing on a Windows PC, run one quick smoke test in each client: save a project containing a non-ASCII character (for example `Mom’s Voice`), continue it from a different folder, verify the text displays cleanly without mojibake, and confirm any native approval prompt works as expected.

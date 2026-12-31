@@ -38,10 +38,12 @@ description: Save a named handoff or continue a PromptCarry project in its origi
 
 Run the helper locally. A named resume can start from any folder under the same OS user. In a POSIX shell use
 ${command}
-followed by an operation. On Windows PowerShell use the same quoted path. Do not execute the POSIX heredocs below in PowerShell. For every JSON operation use a single-quoted here-string piped into node, with UTF-8 output encoding. For example:
+followed by an operation. On Windows PowerShell use the same quoted path. Do not execute the POSIX heredocs below in PowerShell. For every JSON operation use a single-quoted here-string piped into node, with UTF-8 stdin and stdout encoding. For example:
 
 ~~~powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
 @'
 {"project":"Orbit"}
 '@ | ${command} continue
@@ -1025,6 +1027,28 @@ function removeArtifactTracking(root, items, names) {
   const removed = new Set(names);
   return items.filter(item => !removed.has(item.path));
 }
+// Check exact directory-entry casing (APFS/NTFS resolve names case-insensitively).
+function exactEntryExists(root, name) {
+  let current = root;
+  for (const part of name.split('/')) {
+    let entries;
+    try {
+      entries = fs.readdirSync(current);
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+      throw e;
+    }
+    const matched = entries.find(
+      (entry) => entry === part || (process.platform === 'darwin' && entry.normalize('NFC') === part.normalize('NFC')),
+    );
+    if (!matched) return false;
+    current = path.join(current, matched);
+    const st = statIfPresent(current);
+    if (!st) return false;
+    if (st.isSymbolicLink()) fail('Artifact paths cannot contain symbolic links.');
+  }
+  return true;
+}
 // Record an already completed rename. The helper never moves project files.
 function renameArtifactTracking(root, items, changes, index) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 128)
@@ -1041,10 +1065,18 @@ function renameArtifactTracking(root, items, changes, index) {
     checkArtifactName(to);
     if (known.has(to) || destinations.has(to) || privateIds.has(index.identify(to).at(-1)))
       fail('Each rename needs a unique, untracked destination.');
-    if (artifactStat(root, from)) fail('Rename source still exists. Verify the move first.');
-    const next = artifactStat(root, to);
-    if (!next) fail('Rename destination missing.');
-    replacements.set(from, next);
+    const caseOnly = from.toLowerCase() === to.toLowerCase();
+    if (caseOnly) {
+      if (exactEntryExists(root, from)) fail('Rename source still exists. Verify the move first.');
+      const next = artifactStat(root, to);
+      if (!next || !exactEntryExists(root, to)) fail('Rename destination missing.');
+      replacements.set(from, next);
+    } else {
+      if (artifactStat(root, from)) fail('Rename source still exists. Verify the move first.');
+      const next = artifactStat(root, to);
+      if (!next) fail('Rename destination missing.');
+      replacements.set(from, next);
+    }
     destinations.add(to);
   }
   return items.map(item => replacements.get(item.path) || item);

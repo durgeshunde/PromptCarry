@@ -1,12 +1,18 @@
-name: Windows compatibility
+name: Cross-platform compatibility
 on:
   push:
-    branches: [test/windows-062]
+    branches: [main, test/windows-062]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -16,8 +22,5 @@ jobs:
         run: |
           node -p "process.platform + ' ' + process.version"
           git --version
-      - name: Test installed helpers in a shared folder
-        run: node --test --test-name-pattern="continue by name|installed clients resume|continue keeps the exact" test.cjs
       - name: Run complete suite
-        if: success() || failure()
         run: node --test test.cjs
