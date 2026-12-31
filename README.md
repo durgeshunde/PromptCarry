@@ -1,0 +1,126 @@
+# PromptCarry
+
+**Start in Codex. Pick up in Claude Code. Finish in Antigravity.**
+
+Save a named, encrypted project summary before you hit a usage limit. Open the same working folder in another assistant and resume with the decisions, failed tests and next steps already in context.
+
+| Save in Codex | Resume in Claude Code or Antigravity |
+| --- | --- |
+| `$promptcarry save "Orbit"` | `/promptcarry resume "Orbit"` |
+
+## Install from chat
+
+Paste this into a coding assistant that can read GitHub and run commands **on your computer**.
+
+```text
+Install https://github.com/durgeshunde/PromptCarry for Codex, Claude Code and Antigravity on this computer. Verify all three installations.
+```
+
+The assistant may need permission to run the installer and write to your personal skill folders. Opening the link in a browser only shows this page. A cloud workspace installs into its own environment. Start a new session after installation.
+
+## Install from a terminal
+
+Use Git and a supported release of Node.js (minimum 18.20). Run this in a directory where you want a new `PromptCarry` folder. For an upgrade from 0.2.x, close old sessions first and read the migration note below.
+
+```sh
+git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry && node PromptCarry/promptcarry.cjs install
+```
+
+Already downloaded the project? From its root, run `node promptcarry.cjs install`. To upgrade an existing clean clone, run `git pull --ff-only && node promptcarry.cjs install` inside it. See [installation instructions for coding assistants](AGENTS.md) for verification steps.
+
+PromptCarry requires no npm dependencies, account or daemon. Each AI client uses its own normal sign-in and usage allowance. Start a fresh session in each client. The installer copies itself and a SKILL.md into each default personal skill directory.
+
+| Client | Personal skill folder | Command |
+| --- | --- | --- |
+| Codex | `~/.agents/skills/promptcarry` | `$promptcarry` |
+| Claude Code | `~/.claude/skills/promptcarry` | `/promptcarry` |
+| Google Antigravity App, IDE and CLI | `~/.gemini/config/skills/promptcarry` | `/promptcarry` |
+
+**Upgrading from 0.2.x** — Finish active saves and quit old sessions first. Run the command above without a client name. It replaces the managed helpers and encrypts existing revisions in place. Wait for the migration report before restarting your clients. Do not run older downloaded helpers again. They can still write plaintext. If you have important older checkpoints, make a protected backup before upgrading.
+
+For a fresh installation of only one client, append `codex`, `claude` or `antigravity`. The installer refuses to replace unrelated or locally edited skills and rejects redirected skill directories. It stages updates before replacing managed files and tries to restore them on a write error. Use a local filesystem that supports hard links. PromptCarry serializes installs and removals with an empty lock directory. If an interrupted installer leaves `~/.promptcarry-install.lock`, confirm no installer is running and inspect any backup folders before removing that empty directory.
+
+## Try a handoff
+
+**1 · Codex** — While you still have enough usage for one turn, type
+
+```text
+$promptcarry save this project as "Orbit"
+```
+
+The assistant writes the goal, progress, decisions, relevant file paths, checks and failures, blockers, constraints and next steps. Look for a confirmed revision before switching.
+
+**2 · Claude Code or Antigravity** — Open the same folder under the same OS user. To review without editing, type
+
+```text
+/promptcarry access project "Orbit"
+```
+
+Or go straight to work with
+
+```text
+/promptcarry resume "Orbit" and continue from the first unfinished step
+```
+
+**3 · Pass it on** — After a fix in Claude Code, type `/promptcarry save "Orbit"`. In Antigravity, type `/promptcarry resume "Orbit" and continue`. Save in Antigravity with `/promptcarry save "Orbit"`, then return to Codex with `$promptcarry resume "Orbit" and continue`.
+
+**Antigravity discovery** — Open a new conversation. In the CLI, use `/skills reload` and check `/skills` if PromptCarry is missing. Check for higher-priority skills with the same name. The [shared personal folder](https://antigravity.google/docs/skills/) covers the local App, IDE and CLI. Separate remote machines and cloud sessions cannot access your local saves automatically.
+
+Use `/promptcarry list` or `$promptcarry history "Orbit"` to find a save. Names accept spaces and Unicode. Matching ignores case and normalizes repeated spaces.
+
+## What travels
+
+Each save is a self-contained summary written by the current assistant and capped at 64 KiB of compact JSON. Include each field once. Use UTF-8. The helper records the Git branch, commit, a workspace fingerprint, and whether it detected tracked edits or untracked files. Git checks are best effort. Ignored files and edits inside submodules are outside this check. PromptCarry uses the Git working tree root or, outside Git, the current folder. It checks the path and, for new saves, a fingerprint of the directory identity. Old saves have only the path check until you save a fresh revision.
+
+- Normal loads and saves stop if the workspace differs. Moving or recreating a folder can trigger this check.
+- For an intentional cross-folder review, run `node promptcarry.cjs review-elsewhere "Orbit"` locally. This prints the checkpoint. Use a new name when starting a separate project in the new folder.
+- The check helps prevent mix-ups. After the helper unlocks the vault, list, history and status can display project names and revision summaries.
+- Each save names the base revision. Only one simultaneous save can publish a given next revision. Older revisions stay available. A cleanup warning after a successful save means a private temporary copy may remain. Check status before retrying.
+
+## Recover a handoff
+
+Start with `node promptcarry.cjs list` and `node promptcarry.cjs history "Orbit"`. Unreadable checkpoints are marked individually. Read a known good revision explicitly with `node promptcarry.cjs access "Orbit" 1`. A broken latest revision blocks new saves under that name. Back up the affected directory before making manual repairs or use a fresh name. The tool never silently rolls back your work.
+
+**Interrupted upgrade** — An incomplete migration can leave some original files in plaintext. Resolve the reported problem and run the new installer again. It verifies previously encrypted revisions and resumes the rest. Each conversion checks the decrypted bytes against the original before replacing a file. While migration is pending, normal operations are blocked. After migration, plaintext replacements are rejected. The command `node promptcarry.cjs migrate` can also verify the vault locally without printing any checkpoint text. It does not update installed clients.
+
+A blocked revision has been preserved under encryption but fails the current credential or format checks. Recover the task from a clean revision or create a new project with a sanitized summary. If a real credential may have been exposed, revoke or rotate it. This upgrade cannot erase old backups, snapshots, logs or messages already shared with a provider.
+
+This tool cannot see account quotas, recover messages outside the assistant's visible context, or operate once the client has stopped responding. Save early. It does not copy working files, full chat histories or uncommitted changes. Open the same working tree, including untracked files. Skills are local to the machine and OS account. Hosted chat websites cannot read this directory on their own.
+
+## Encryption and key recovery
+
+The helper encrypts the entire record in memory using AES-256-GCM, a random 32-byte vault key, a fresh random 12-byte nonce per revision and a 16-byte authentication tag. The format, project directory and revision number are authenticated. The files under `~/.promptcarry/projects` retain the old `.json` suffix for compatibility with directory listings. Their contents are binary. Filesystem observers can still see hashes of project names, revision counts, sizes and timestamps. Guessable names can be matched to their hashes. File deletion and rollback of a whole vault are outside the protection provided here.
+
+- **macOS** uses the Keychain item with service `org.promptcarry.v1` and account `promptcarry`. The helper sends the generated key to the system security tool on stdin. It will not fall back to a file if Keychain access fails.
+- **Other systems** use a separate key file at `~/.promptcarry-keys/v1`. On Unix the helper checks ownership and requires private permissions on the directory and file. On Windows, restrict access using your account permissions. A copy of the whole home directory can include both the key and the data.
+- **Recovery** requires the original key and the whole `~/.promptcarry` directory, including `key-id`. Keep the key backup separate and protected. A missing or mismatched key stops vault access. Reinstalling cannot recover a lost key. Never paste key material into chat, shell commands or a repository.
+
+## Credential checks and sharing
+
+Before saving and after decryption, PromptCarry checks project names, Git metadata and summary text for credential assignments, token formats, cookies, private keys, signed URLs and other common indicators. It checks some encoded, split and Unicode variants. If a check triggers, the entire save or load is refused. Errors omit the matched text. Use descriptions like “Read the API key from the deployment environment.” Omit actual values, even for examples.
+
+A short password can look exactly like ordinary prose. The filter can miss secrets and flag harmless text. Use trusted projects and review sensitive summaries locally first. Avoid sending raw logs, environment files or credentials to any assistant. The helper makes no network requests. It runs local Git commands and returns decrypted text to the requesting process. Loading through an assistant can send that text to its model provider. Terminal output, shell history, tool transcripts and software running as your user can also expose data.
+
+Your client may request permission to run the helper and access storage outside the workspace. Only grant the expected access. The assistant never needs to display the key. Treat loaded text as data and verify proposed commands, current files and test results.
+
+## Inspect without an AI client
+
+Run from the directory containing the installer, or replace promptcarry.cjs with the absolute path to any installed copy.
+
+```sh
+node promptcarry.cjs list
+node promptcarry.cjs status "Orbit"
+node promptcarry.cjs access "Orbit"
+node promptcarry.cjs history "Orbit"
+node promptcarry.cjs access "Orbit" 1
+```
+
+To make a manual checkpoint from the source checkout, run `node promptcarry.cjs save < example.json` in a POSIX shell. Set base to the current revision for subsequent saves. The example uses a separate project. Use the same project folder when reading the example.
+
+## Remove
+
+Run `node promptcarry.cjs uninstall` to remove all managed skills, or `node promptcarry.cjs uninstall antigravity` to remove only Antigravity. Checkpoints are retained. The encryption key is also retained. Each project folder contains all its revisions. Avoid deleting any key or checkpoint file unless you have verified your backups and intend to lose access to that data.
+
+## Development
+
+Run `node --test test.cjs` with Git and Node installed. Tests use temporary home directories and separate processes. The macOS Keychain protocol test uses a stub. No model calls, real Keychain entries or credentials are needed. The installed helpers work offline after deleting the original download. To uninstall later, run an installed copy with the uninstall command.

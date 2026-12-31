@@ -1,0 +1,12 @@
+{
+  "project": "Orbit sample",
+  "base": 0,
+  "goal": "Restore the selected timezone after restarting the app.",
+  "progress": "The settings writer persists timezone. Startup still uses UTC.",
+  "decisions": ["Keep existing settings files readable."],
+  "files": ["src/settings.js — loadSettings and saveSettings"],
+  "checks": ["node --test failed on the restart case. Expected Asia/Kolkata, received UTC."],
+  "blockers": [],
+  "constraints": ["Keep settings on device."],
+  "next": ["Inspect loadSettings for a hardcoded UTC fallback.", "Run the restart test and check a legacy settings file."]
+}
