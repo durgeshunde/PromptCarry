@@ -1,4 +1,4 @@
-# PromptCarry
+# <img src="docs/icon.webp" width="76" height="76" align="center" alt=""> PromptCarry
 
 Running low on Codex usage? Save your place and keep working in Antigravity or Claude Code. When you switch back, your original chat can pick up the latest changes.
 

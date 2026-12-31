@@ -1,4 +1,4 @@
-# PromptCarry guide
+# <img src="icon.webp" width="56" height="56" align="center" alt=""> PromptCarry guide
 
 [Quick start](../README.md)
 
