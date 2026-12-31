@@ -63,6 +63,9 @@ test('fresh install, repeated install and skill discovery paths', (t) => {
     const skill = fs.readFileSync(path.join(path.dirname(file), 'SKILL.md'), 'utf8');
     assert.match(skill, /^---\nname: promptcarry\ndescription: .+\n---/);
     assert.ok(skill.includes(path.relative(tmp, file).split(path.sep).join('/')));
+    const role = file === codex ? 'codex' : file === claude ? 'claude' : 'antigravity';
+    for (const verb of ['send --from ', 'return --from ', 'receive --as '])
+      assert.ok(skill.includes(verb + role));
     assert.deepEqual(call(file, ['list']), []);
   }
 });
@@ -1302,4 +1305,202 @@ test('GGUF selection stops on ambiguity, excludes unsafe files and protects agai
   fs.appendFileSync(path.join(output,'a.gguf'),'changed');
   bad(['track-gguf',project,'3'],null,/metadata differs/);
   assert.equal(ok(['history',project]).length,3);
+});
+
+const outbound = ['send', '--from', 'codex', '--to', 'antigravity'];
+const returnFromAG = ['return', '--from', 'antigravity'];
+const receiveAG = ['receive', '--as', 'antigravity', project];
+const receiveCodex = ['receive', '--as', 'codex', project];
+function roundTripFixture(t) {
+  const s = sandbox(t);
+  const cwd = path.join(s.home, 'source project');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'one');
+  fs.writeFileSync(path.join(cwd, 'b.txt'), 'two');
+  const transfer = s.ok(outbound, sample, { cwd });
+  assert.equal(transfer.phase, 'outbound');
+  const work = s.ok(receiveAG).workingDirectory;
+  return { ...s, cwd, work, storage: path.dirname(work) };
+}
+
+test('two complete installed client round trips sync files, preserve independent edits and clear the copy', t => {
+  const { call, tmp: home, codex, antigravity, claude } = clients(t);
+  call(script, ['install']);
+  const root = path.join(home, 'source project');
+  fs.mkdirSync(root);
+  const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+  fs.writeFileSync(path.join(root, 'app.js'), 'old');
+  fs.writeFileSync(path.join(root, 'remove.txt'), 'old');
+  fs.writeFileSync(path.join(root, 'independent.txt'), 'old');
+  fs.writeFileSync(path.join(root, '.env.local'), 'sensitive');
+  fs.mkdirSync(path.join(root, 'node_modules'));
+  fs.writeFileSync(path.join(root, 'node_modules', 'module.txt'), 'excluded');
+  const large = path.join(root, 'large.gguf');
+  fs.writeFileSync(large, 'GGUF');
+  fs.truncateSync(large, 65 * 1024 * 1024);
+  const sent = call(codex, outbound, { ...sample, artifacts: ['app.js'] }, true, root);
+  assert.equal(sent.copied, 3);
+  assert.deepEqual(sent.skipped, { excluded: 2, large: 1 });
+  const first = call(antigravity, receiveAG);
+  assert.equal(first.checkpoint.goal, sample.goal);
+  const work = first.workingDirectory;
+  assert.equal(call(antigravity, receiveAG).workingDirectory, work);
+  assert.ok(!fs.existsSync(path.join(work, '.env.local')));
+  assert.ok(!fs.existsSync(path.join(work, 'large.gguf')));
+  assert.equal(fs.readFileSync(path.join(work, 'app.js'), 'utf8'), 'old');
+  assert.match(call(claude, ['receive','--as','claude',project], {}, false), /other client/);
+  assert.match(call(codex, ['resume', project], {}, false), /PC_ACTIVE/);
+  assert.match(call(codex, ['save'], { ...sample, base:1 }, false, root), /PC_ACTIVE/);
+  fs.writeFileSync(path.join(work, 'app.js'), 'new');
+  fs.mkdirSync(path.join(work, 'nested'));
+  fs.writeFileSync(path.join(work, 'nested', 'output.bin'), Buffer.from([0,255,31]));
+  fs.unlinkSync(path.join(work, 'remove.txt'));
+  fs.writeFileSync(path.join(root, 'independent.txt'), 'from source');
+  assert.equal(read('app.js'), 'old');
+  const update = { ...sample, base:1, progress:'Finished new code' };
+  assert.match(call(antigravity, returnFromAG, update, false, work), /PC_DELETIONS/);
+  const sentBack = call(antigravity, returnFromAG, { ...update, deleted:['remove.txt'], artifacts:['nested/output.bin'] }, true, work);
+  assert.deepEqual([sentBack.added,sentBack.updated,sentBack.deleted],[1,1,1]);
+  assert.equal(read('app.js'), 'old');
+  assert.ok(fs.existsSync(work));
+  const received = call(codex, receiveCodex);
+  assert.equal(received.latest,2);
+  assert.equal(received.checkpoint.source,'antigravity');
+  assert.equal(received.checkpoint.progress,update.progress);
+  assert.deepEqual(received.artifacts.map(a=>a.state),['metadata-match','metadata-match']);
+  assert.equal(received.transfer.changes.find(c=>c.action==='add').path,'nested/output.bin');
+  assert.equal(received.workingDirectory,fs.realpathSync(root));
+  assert.equal(read('app.js'),'new');
+  assert.equal(read('independent.txt'),'from source');
+  assert.equal(read('.env.local'),'sensitive');
+  assert.deepEqual(fs.readFileSync(path.join(root,'nested','output.bin')),Buffer.from([0,255,31]));
+  assert.ok(!fs.existsSync(path.join(root,'remove.txt')));
+  assert.deepEqual(fs.readdirSync(path.dirname(work)),[]);
+  assert.equal(call(codex,['transfer-status',project]).phase,'none');
+  assert.equal(call(codex,['access',project,'1'],{},true,root).checkpoint.progress,sample.progress);
+  call(codex, ['send','--from','codex','--to','claude'], { project,base:2 });
+  const next = call(claude,['receive','--as','claude',project]);
+  assert.notEqual(next.workingDirectory,work);
+  assert.equal(next.checkpoint.progress,update.progress);
+  fs.writeFileSync(path.join(next.workingDirectory,'app.js'),'round two');
+  call(claude,['return','--from','claude'],{...sample,base:2,progress:'Round two'});
+  assert.equal(call(codex,receiveCodex).latest,3);
+  assert.equal(read('app.js'),'round two');
+  assert.deepEqual(fs.readdirSync(path.dirname(work)),[]);
+});
+
+test('conflicts block the entire import, covering same-size original edits and new-file collisions', t => {
+  const { ok,bad,cwd,work }=roundTripFixture(t);
+  fs.writeFileSync(path.join(work,'a.txt'),'A');
+  fs.writeFileSync(path.join(work,'b.txt'),'B');
+  fs.writeFileSync(path.join(work,'new.txt'),'new');
+  ok(returnFromAG,{...sample,base:1});
+  fs.writeFileSync(path.join(cwd,'b.txt'),'TWO');
+  bad(receiveCodex,null,/PC_CONFLICT/);
+  assert.equal(fs.readFileSync(path.join(cwd,'a.txt'),'utf8'),'one');
+  assert.equal(fs.readFileSync(path.join(cwd,'b.txt'),'utf8'),'TWO');
+  assert.equal(fs.readFileSync(path.join(work,'b.txt'),'utf8'),'B');
+  fs.writeFileSync(path.join(cwd,'b.txt'),'two');
+  fs.writeFileSync(path.join(cwd,'new.txt'),'my new file');
+  bad(receiveCodex,null,/PC_CONFLICT/);
+  assert.equal(ok(['history',project]).length,1);
+  fs.unlinkSync(path.join(cwd,'new.txt'));
+  assert.equal(ok(receiveCodex).latest,2);
+  assert.ok(!fs.existsSync(work));
+});
+
+test('late changes, bad summaries, stale revisions and cancellation retain unsaved work',t=>{
+  const {ok,bad,work,cwd}=roundTripFixture(t);
+  const cancel=['cancel','--as','codex',project];
+  bad([...outbound],{project,base:1},/PC_ACTIVE/);
+  bad(returnFromAG,{...sample,base:1,goal:'password=demo'},/Possible secret/);
+  bad(returnFromAG,sample,/conflict/);
+  fs.writeFileSync(path.join(work,'a.txt'),'changed');
+  bad(cancel,null,/modified/);
+  ok(returnFromAG,{...sample,base:1});
+  fs.writeFileSync(path.join(work,'a.txt'),'changed again');
+  bad(receiveCodex,null,/PC_LATE_EDIT/);
+  assert.equal(fs.readFileSync(path.join(cwd,'a.txt'),'utf8'),'one');
+  ok(['reopen','--as','antigravity',project]);
+  ok(returnFromAG,{...sample,base:1});
+  ok(receiveCodex);
+  assert.equal(fs.readFileSync(path.join(cwd,'a.txt'),'utf8'),'changed again');
+  ok(outbound,{project,base:2});
+  assert.equal(ok(cancel).phase,'cancelled');
+  assert.equal(ok(['resume',project]).latest,2);
+});
+
+test('symlink substitutions and excluded temporary files cannot overwrite unrelated files', {skip:process.platform==='win32'}, t=>{
+  const {ok,bad,work,cwd,home}=roundTripFixture(t);
+  const envFile=path.join(work,'.env');
+  fs.writeFileSync(envFile,'example');
+  bad(returnFromAG,{...sample,base:1},/PC_EXCLUDED/);
+  fs.unlinkSync(envFile);
+  const out=path.join(home,'outside');
+  fs.mkdirSync(out);
+  fs.symlinkSync(out,path.join(work,'new'));
+  bad(returnFromAG,{...sample,base:1},/PC_EXCLUDED/);
+  fs.unlinkSync(path.join(work,'new'));
+  fs.mkdirSync(path.join(work,'new'));
+  fs.writeFileSync(path.join(work,'new','a'),'made');
+  ok(returnFromAG,{...sample,base:1});
+  fs.symlinkSync(out,path.join(cwd,'new'));
+  bad(receiveCodex,null,/PC_UNSAFE_PATH/);
+  assert.deepEqual(fs.readdirSync(out),[]);
+  assert.ok(fs.existsSync(work));
+});
+
+test('an interrupted import is retryable without duplicated revisions, including after checkpoint publication', t=>{
+  const {ok,bad,cwd,work,home,opts,storage}=roundTripFixture(t);
+  for(const name of ['a.txt','b.txt']) fs.writeFileSync(path.join(work,name),'edited');
+  ok(returnFromAG,{...sample,base:1});
+  const hook=path.join(home,'interrupt.cjs');
+  const overrides={env:{...opts.env,NODE_OPTIONS:(opts.env.NODE_OPTIONS||'')+' --require "'+hook.replaceAll('\\','/')+'"'}};
+  fs.writeFileSync(hook,"const fs=require('node:fs'),rename=fs.renameSync;fs.renameSync=(a,b)=>{if(b.endsWith('b.txt'))throw Error('interrupted');return rename(a,b)}");
+  bad(receiveCodex,null,/interrupted/,overrides);
+  assert.equal(ok(['transfer-status',project]).phase,'applying');
+  assert.equal(fs.readFileSync(path.join(cwd,'a.txt'),'utf8'),'edited');
+  assert.equal(fs.readFileSync(path.join(cwd,'b.txt'),'utf8'),'two');
+  assert.ok(fs.existsSync(work));
+  fs.writeFileSync(hook,"const fs=require('node:fs'),remove=fs.unlinkSync;fs.unlinkSync=f=>{if(f.endsWith('b.txt'))throw Error('cleanup interrupted');return remove(f)}");
+  bad(receiveCodex,null,/cleanup interrupted/,overrides);
+  assert.equal(ok(['transfer-status',project]).phase,'cleanup');
+  assert.equal(ok(['history',project]).length,2);
+  fs.writeFileSync(path.join(cwd, 'b.txt'), 'newer than import');
+  bad(receiveCodex,null,/PC_CLEANUP/);
+  assert.equal(fs.readFileSync(path.join(work,'b.txt'),'utf8'),'edited');
+  fs.writeFileSync(path.join(cwd, 'b.txt'), 'edited');
+  assert.equal(ok(receiveCodex).latest,2);
+  assert.deepEqual(fs.readdirSync(storage),[]);
+  assert.equal(ok(['history',project]).length,2);
+});
+
+test('explicit large copies still exclude privately tracked GGUF models', t => {
+  const { ok, output, header } = modelFixture(t);
+  const name = 'private-model.gguf';
+  fs.writeFileSync(path.join(output, name), header);
+  ok(['track-gguf', project, '2']);
+  const big = 'large.bin';
+  fs.writeFileSync(path.join(output, big), 'data');
+  fs.truncateSync(path.join(output, big), 65 * 1024 * 1024);
+  ok([...outbound, '--include-large'], { project, base: 3 });
+  const copy = path.join(ok(receiveAG).workingDirectory, 'outputs');
+  assert.equal(fs.statSync(path.join(copy, big)).size, 65 * 1024 * 1024);
+  assert.ok(!fs.existsSync(path.join(copy, name)));
+  assert.equal(ok(['cancel', '--as', 'codex', project]).phase, 'cancelled');
+});
+
+test('a damaged transfer journal preserves both trees without publishing a revision', t => {
+  const { ok, bad, cwd, work, storage } = roundTripFixture(t);
+  const journal = path.join(storage, fs.readdirSync(storage).find(name => name.endsWith('.sealed')));
+  fs.writeFileSync(path.join(work, 'a.txt'), 'updated');
+  ok(returnFromAG, { ...sample, base: 1, progress: 'The new summary stays private' });
+  const data = fs.readFileSync(journal);
+  assert.ok(!data.includes('The new summary stays private'));
+  data[data.length - 1] ^= 1;
+  fs.writeFileSync(journal, data);
+  bad(receiveCodex, null, /PC_TRANSFER_DAMAGED/);
+  assert.equal(fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8'), 'one');
+  assert.equal(fs.readFileSync(path.join(work, 'a.txt'), 'utf8'), 'updated');
+  assert.equal(ok(['history', project]).length, 1);
 });
