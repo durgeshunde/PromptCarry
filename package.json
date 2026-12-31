@@ -1,9 +1,9 @@
 {
   "name": "promptcarry",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Continue in one shared project folder across Codex, Claude Code and Google Antigravity.",
   "bin": { "promptcarry": "promptcarry.cjs" },
-  "files": ["promptcarry.cjs", "README.md"],
+  "files": ["promptcarry.cjs", "README.md", "AGENTS.md", "CHANGELOG.md", "docs"],
   "engines": { "node": ">=18.20.0" },
   "scripts": { "test": "node --test test.cjs" },
   "license": "UNLICENSED",

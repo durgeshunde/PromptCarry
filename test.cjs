@@ -1520,3 +1520,57 @@ test('storage approval hints only apply before checkpoint publication, never to 
   assert.equal(ok(['status', project]).revision, 2);
   bad(args, update, /Revision conflict/);
 });
+
+test('installed clients record renames and deletions together without refreshing unrelated paths', t => {
+  const { tmp: home, call, codex, antigravity, claude } = clients(t);
+  call(script, ['install']);
+  const cwd = path.join(home, 'studio');
+  fs.mkdirSync(cwd);
+  const files = ['draft.txt', 'notes.txt', 'old.txt'];
+  for (const file of files) fs.writeFileSync(path.join(cwd, file), file);
+  call(codex, ['save', '--from', 'codex'], { ...sample, artifacts: files }, true, cwd);
+  const start = call(antigravity, ['continue', project]);
+  const to = 'published/final cut.txt';
+  fs.mkdirSync(path.join(cwd, 'published'));
+  fs.renameSync(path.join(cwd, 'draft.txt'), path.join(cwd, to));
+  fs.appendFileSync(path.join(cwd, 'notes.txt'), 'changed');
+  fs.unlinkSync(path.join(cwd, 'old.txt'));
+  const update = { ...sample, base: start.base, renamedArtifacts: [{from: 'draft.txt', to}],
+    removedArtifacts: ['old.txt'], files: [to] };
+  call(antigravity, ['save', '--original', '--from', 'antigravity'], update);
+  const back = call(claude, ['continue', project]);
+  assert.deepEqual(back.artifacts.map(a => [a.path,a.state]), [[to,'metadata-match'],['notes.txt','changed']]);
+  assert.equal(call(codex, ['access', project, '1'], null, true, cwd).checkpoint.artifacts[0].path, 'draft.txt');
+  assert.equal(fs.readFileSync(path.join(cwd, to), 'utf8'), 'draft.txt');
+  assert.ok(!fs.existsSync(path.join(cwd, 'draft.txt')));
+});
+
+test('invalid tracked renames fail without publishing a revision or touching files', t => {
+  const { home, ok, bad } = sandbox(t);
+  const cwd = path.join(home, 'work');
+  fs.mkdirSync(cwd);
+  for (const name of ['a','b','c']) fs.writeFileSync(path.join(cwd, name), name);
+  ok(['save'], { ...sample, artifacts: ['a','b','c'] }, { cwd });
+  const rename = { from:'a', to:'new' };
+  const reject = (renamedArtifacts, pattern, extra = {}) =>
+    bad(['save', '--original'], { ...sample, base:1, renamedArtifacts, ...extra }, pattern);
+  reject([rename], /source still exists/);
+  fs.renameSync(path.join(cwd, 'a'), path.join(cwd, 'new'));
+  fs.unlinkSync(path.join(cwd, 'b'));
+  reject([], /tracked renames/);
+  reject([{from:'a',to:'missing'}], /destination missing/);
+  reject([{from:'a',to:'c'}], /untracked destination/);
+  reject([{from:'missing',to:'new'}], /ordinary source/);
+  reject([rename, rename], /ordinary source/);
+  reject([rename,{from:'b',to:'new'}], /untracked destination/);
+  reject([rename], /either/, {artifacts:['c']});
+  reject([rename], /previously tracked/, {removedArtifacts:['a']});
+  reject([{from:'a',to:'../new'}], /relative artifact/);
+  reject([{from:'a',to:'.env'}], /relative artifact/);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync('new', path.join(cwd, 'link'));
+    reject([{from:'a',to:'link'}], /symbolic/);
+  }
+  assert.equal(ok(['status', project]).revision, 1);
+  assert.equal(fs.readFileSync(path.join(cwd, 'new'), 'utf8'), 'a');
+});

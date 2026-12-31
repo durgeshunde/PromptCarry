@@ -12,7 +12,7 @@ const vault = path.join(home, '.promptcarry', 'projects');
 const targets = { codex: '.agents', claude: '.claude', antigravity: '.gemini/config' };
 const fields = ['goal', 'progress', 'decisions', 'files', 'checks', 'blockers', 'constraints', 'next'];
 const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const version = '0.6.1';
+const version = '0.6.2';
 const fail = (message) => {
   throw new Error(message);
 };
@@ -110,7 +110,7 @@ ${command} save --from ${client} <<'PC_INPUT'
 PC_INPUT
 ~~~
 
-Replace every example value. Include an optional artifacts array of up to 128 existing project-relative regular file paths for important generated files, large outputs or edited files. Use forward slashes and no descriptions in artifacts. Keep descriptions in files. Do not include secrets or symlinks. Do not read large file bodies. Record completed edits, renames and intentional deletions in progress and files so the next client understands what changed. For removals alone, omit artifacts and supply removedArtifacts with just the intentionally deleted tracked paths. This preserves the other baselines. For a full refresh use artifacts with all surviving ordinary paths instead. Never treat an access error or an unexpected missing file as a deletion. Use empty arrays for absent lists. Keep the snapshot self-contained. On a stale revision, reconcile with the latest entry before retrying. Never claim success unless the helper confirms a revision. If linked is false, explain that cross-folder continuation is unavailable until linked. Do not offer a continue command until the link is verified. Report cleanup warnings. If interrupted, check status and the actual saved contents before retrying. Return the project as a JSON-quoted string, revision and a copyable chat command for the destination (use the actual project name): ${examples}. Format suggestions as code for the chat composer, not a terminal. Remind the user that files stay in their workspace.
+Replace every example value. Include an optional artifacts array of up to 128 existing project-relative regular file paths for important generated files, large outputs or edited files. Use forward slashes and no descriptions in artifacts. Keep descriptions in files. Do not include secrets or symlinks. Do not read large file bodies. Record completed edits, renames and intentional deletions in progress and files so the next client understands what changed. For verified moves of ordinary tracked files, supply renamedArtifacts as an array like [{"from":"draft.txt","to":"final.txt"}]. Use removedArtifacts for intentionally deleted tracked paths. These two fields may be combined. Omit artifacts when using either. Never infer a rename just from a missing file. This preserves the other baselines. For a full refresh use artifacts with all surviving ordinary paths instead. Never treat an access error or an unexpected missing file as a deletion. Use empty arrays for absent lists. Keep the snapshot self-contained. On a stale revision, reconcile with the latest entry before retrying. Never claim success unless the helper confirms a revision. If linked is false, explain that cross-folder continuation is unavailable until linked. Do not offer a continue command until the link is verified. Report cleanup warnings. If interrupted, check status and the actual saved contents before retrying. Return the project as a JSON-quoted string, revision and a copyable chat command for the destination (use the actual project name): ${examples}. Format suggestions as code for the chat composer, not a terminal. Remind the user that files stay in their workspace.
 
 ## Private GGUF tracking
 
@@ -1005,6 +1005,30 @@ function removeArtifactTracking(root, items, names) {
   const removed = new Set(names);
   return items.filter(item => !removed.has(item.path));
 }
+// Record an already completed rename. The helper never moves project files.
+function renameArtifactTracking(root, items, changes, index) {
+  if (!Array.isArray(changes) || !changes.length || changes.length > 128)
+    fail('Provide 1 to 128 tracked renames.');
+  const known = new Set(items.map(item => item.path).filter(Boolean));
+  const privateIds = new Set(items.filter(item => item.privateGGUF).map(item => item.privateGGUF.at(-1)));
+  const replacements = new Map();
+  const destinations = new Set();
+  for (const change of changes) {
+    allowed(change, ['from', 'to']);
+    const { from, to } = change;
+    if (!known.has(from) || replacements.has(from))
+      fail('Each rename needs a unique, previously tracked ordinary source.');
+    checkArtifactName(to);
+    if (known.has(to) || destinations.has(to) || privateIds.has(index.identify(to).at(-1)))
+      fail('Each rename needs a unique, untracked destination.');
+    if (artifactStat(root, from)) fail('Rename source still exists. Verify the move first.');
+    const next = artifactStat(root, to);
+    if (!next) fail('Rename destination missing.');
+    replacements.set(from, next);
+    destinations.add(to);
+  }
+  return items.map(item => replacements.get(item.path) || item);
+}
 // Private GGUF references contain only project-scoped identifiers and file
 // metadata. The filename is never serialized, printed or placed in a sidecar.
 function ggufIndex(dir, w) {
@@ -1257,7 +1281,7 @@ function run(action, input, source, original = false) {
   allowed(
     input,
     action === 'track-gguf' ? ['project', 'base', 'path'] :
-    action === 'save' ? ['base', 'project', 'artifacts', 'removedArtifacts', ...fields] : lookup ? ['project', 'revision'] : ['project'],
+    action === 'save' ? ['base', 'project', 'artifacts', 'removedArtifacts', 'renamedArtifacts', ...fields] : lookup ? ['project', 'revision'] : ['project'],
   );
   const project = nameOf(input.project);
   const dir = path.join(vault, digest(project.toLowerCase()));
@@ -1291,9 +1315,12 @@ function run(action, input, source, original = false) {
     if (previous && differentWorkspace(previous.workspace, current))
       fail('Different workspace. Save under a new project name or return to the original folder.');
     let artifacts = previous?.artifacts;
-    if (input.removedArtifacts !== undefined) {
-      if (input.artifacts !== undefined) fail('Use either artifacts or removedArtifacts.');
-      artifacts = removeArtifactTracking(current.root, artifacts || [], input.removedArtifacts);
+    if (input.removedArtifacts !== undefined || input.renamedArtifacts !== undefined) {
+      if (input.artifacts !== undefined) fail('Use either artifacts or incremental tracking changes.');
+      if (input.renamedArtifacts !== undefined)
+        artifacts = renameArtifactTracking(current.root, artifacts || [], input.renamedArtifacts, ggufIndex(dir, current));
+      if (input.removedArtifacts !== undefined)
+        artifacts = removeArtifactTracking(current.root, artifacts || [], input.removedArtifacts);
     } else if (input.artifacts !== undefined) {
       artifacts = captureArtifacts(current.root, input.artifacts);
     }
