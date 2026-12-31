@@ -7,7 +7,7 @@ Use this procedure when the user asks to install or upgrade PromptCarry. A reque
 3. Explain that installation writes personal skills and upgrades older local checkpoints to encrypted storage. Finish active saves and close old clients before upgrading. Respect the local client's permission prompts. No elevated privileges, package installation, API credentials or background services are needed.
 4. From the checkout root run `node promptcarry.cjs install` once. Use a client argument only if the user explicitly requests a single client. If the command fails, report the error and stop. Preserve locally modified skills, keys and checkpoints.
 5. For each requested client, check that both `SKILL.md` and `promptcarry.cjs` exist in its folder below. Run each installed helper with `--version` and compare with `node promptcarry.cjs --version` in the checkout. Verification never needs to list projects, access a saved checkpoint or display keys.
-6. Report the clients and versions verified, including migration warnings. Ask the user to open a fresh session in the same project folder. Show the matching save and resume commands from the README. Do not save or load real data just to test installation.
+6. Report the clients and versions verified, including migration warnings. Ask the user to start a fresh session. Explain that 0.3.x projects need a one-time link in their original folder to resume from elsewhere. Never link a project or configure credential bindings during installation. Show the matching save and resume commands from the README. Do not save or load real data just to test installation.
 
 | Client | Personal skill folder |
 | --- | --- |

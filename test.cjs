@@ -497,7 +497,7 @@ test('reading an empty store and rejecting a bad save do not create files', (t) 
   assert.deepEqual(fs.readdirSync(home), []);
 });
 
-test('no content leaks to a different workspace, including via aliases or old revisions', (t) => {
+test('unlinked projects refuse cross-folder loads, including via aliases or old revisions', (t) => {
   const { home, ok, raw } = sandbox(t);
   ok(['save'], sample);
   ok(['save'], { ...sample, base: 1 });
@@ -938,4 +938,193 @@ test('a sandbox warning with exit 44 cannot initialize a key or retry a write', 
   assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'find-generic-password\n');
   assert.deepEqual(fs.readdirSync(path.join(home, '.promptcarry', 'projects')), []);
   assert.ok(!fs.existsSync(path.join(home, '.promptcarry', 'key-id')));
+});
+
+test('installed clients resume from unrelated folders and save back to the original, even without Git', t => {
+  const { tmp: home, codex, antigravity, claude, call } = clients(t);
+  const original = path.join(home, 'Orbit shared');
+  const scratch = path.join(home, 'scratch');
+  fs.mkdirSync(original);
+  fs.mkdirSync(scratch);
+  call(script, ['install']);
+  const model = path.join(original, 'weights.bin');
+  fs.writeFileSync(model, 'start');
+  fs.truncateSync(model, 1024 ** 3);
+  const input = { ...sample, artifacts: ['weights.bin'] };
+  call(codex, ['save', '--from', 'codex'], input, true, original);
+  const read = (client, action = 'resume') => call(client, [action], { project }, true, scratch);
+  const resumed = read(antigravity);
+  assert.equal(resumed.workingDirectory, fs.realpathSync(original));
+  assert.equal(resumed.checkpoint.source, 'codex');
+  assert.deepEqual(resumed.artifacts, [{ path:'weights.bin', bytes:'1073741824', state:'metadata-match' }]);
+  assert.equal(resumed.hasBoundTask, false);
+  assert.match(call(claude, ['access'], { project }, false, scratch), /Different workspace/);
+  assert.ok(!JSON.stringify(read(claude, 'review-elsewhere')).includes('Orbit shared'));
+  assert.ok(!JSON.stringify(read(claude, 'status')).includes('Orbit shared'));
+  fs.truncateSync(path.join(resumed.workingDirectory, 'weights.bin'), 123);
+  assert.equal(read(codex).artifacts[0].state, 'changed');
+  const updated = { ...input, base: 1, progress: 'Resized output' };
+  assert.match(call(antigravity, ['save'], updated, false, scratch), /Different workspace/);
+  const saveBack = ['save', '--original', '--from', 'antigravity'];
+  assert.equal(call(antigravity, saveBack, updated, true, scratch).revision, 2);
+  assert.match(call(claude, saveBack, updated, false, scratch), /Revision conflict/);
+  const back = read(codex);
+  assert.equal(back.checkpoint.progress, updated.progress);
+  assert.equal(back.checkpoint.source, 'antigravity');
+  assert.equal(back.artifacts[0].state, 'metadata-match');
+  assert.equal(back.artifacts[0].bytes, '123');
+  assert.equal(read(claude).checkpoint.revision, 2);
+  assert.deepEqual(fs.readdirSync(scratch), []);
+  const vault = path.join(home, '.promptcarry');
+  const id = fs.readdirSync(path.join(vault,'projects'))[0];
+  for (const file of [path.join(vault,'folders',id),path.join(vault,'projects',id,'1.json')]) {
+    const b=fs.readFileSync(file);
+    assert.ok(b.length < 4096);
+    assert.ok(!b.includes('Orbit shared') && !b.includes('weights.bin'));
+  }
+  fs.unlinkSync(model);
+  assert.equal(read(claude).artifacts[0].state, 'missing');
+});
+
+test('a legacy project links once from its proven original folder without changing history', t => {
+  const { ok, bad, home, single } = sandbox(t);
+  const cwd = path.join(home, 'old');
+  fs.mkdirSync(cwd);
+  ok(['save'], sample, { cwd });
+  const revision = path.join(single(), '1.json');
+  const encrypted = fs.readFileSync(revision);
+  const file = path.join(home,'.promptcarry','folders',path.basename(single()));
+  fs.unlinkSync(file);
+  bad(['resume', project], null, /PC_LINK_REQUIRED/);
+  bad(['link',project],null,/Different workspace/);
+  assert.ok(!fs.existsSync(file));
+  for (let i=0;i<2;i++) assert.equal(ok(['link',project],null,{cwd}).linked,true);
+  assert.equal(ok(['resume',project]).workingDirectory,fs.realpathSync(cwd));
+  assert.deepEqual(fs.readFileSync(revision),encrypted);
+  assert.equal(ok(['history',project]).length,1);
+  fs.writeFileSync(file, Buffer.alloc(64));
+  bad(['resume',project],null,/PC_FOLDER_CHANGED/);
+  assert.equal(ok(['access',project],null,{cwd}).checkpoint.goal,sample.goal);
+});
+
+test('resuming cannot redirect to a new folder occupying the saved path', t => {
+  const { ok, bad, home } = sandbox(t);
+  const cwd = path.join(home,'original');
+  fs.mkdirSync(cwd);
+  ok(['save'],sample,{cwd});
+  fs.renameSync(cwd, cwd+'-moved');
+  bad(['resume',project],null,/PC_FOLDER_CHANGED/);
+  fs.mkdirSync(cwd);
+  bad(['resume',project],null,/PC_FOLDER_CHANGED/);
+  bad(['save','--original'],{...sample,base:1},/PC_FOLDER_CHANGED/);
+  if (process.platform !== 'win32') {
+    fs.rmdirSync(cwd);
+    fs.symlinkSync(cwd+'-moved',cwd);
+    bad(['resume',project],null,/PC_FOLDER_CHANGED/);
+  }
+});
+
+test('artifact metadata stays inside the project, rejects secret files, and never follows symlinks', t => {
+  const { home, ok, bad } = sandbox(t);
+  const cwd=path.join(home, 'dir');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(home,'outside'),'external');
+  fs.writeFileSync(path.join(cwd,'.env'),'private');
+  for(const name of ['../outside','.env','missing.bin','./x','C:\\outside', '/etc/passwd']) {
+    bad(['save'],{...sample,artifacts:[name]},/artifact/i,{cwd});
+  }
+  const file=path.join(cwd,'data');
+  fs.writeFileSync(file,'example');
+  ok(['save'],{...sample,artifacts:['data']},{cwd});
+  if (process.platform !== 'win32') {
+    fs.unlinkSync(file);
+    fs.symlinkSync(path.join(home,'outside'),file);
+    assert.equal(ok(['resume',project]).artifacts[0].state,'unavailable');
+    bad(['save'],{...sample,artifacts:['data'],base:1},/symbolic links/,{cwd});
+  }
+});
+
+test('explicitly bound variables stay out of handoffs, logs and other commands', t => {
+  const { home, raw, opts, ok, bad, single } = sandbox(t);
+  const cwd=path.join(home,'task');
+  fs.mkdirSync(cwd);
+  const secret = require('node:crypto').randomBytes(24).toString('hex');
+  const marker = path.join(cwd,'completed');
+  fs.writeFileSync(path.join(cwd,'check.cjs'), [
+    "const fs=require('node:fs'),crypto=require('node:crypto');",
+    "console.log(process.env.EXAMPLE_API_KEY);console.error(process.env.EXAMPLE_API_KEY);",
+    "if(process.env.UNRELATED_TOKEN)process.exit(2);",
+    "fs.writeFileSync('completed',crypto.createHash('sha256').update(process.env.EXAMPLE_API_KEY).digest('hex'));",
+  ].join('\n'));
+  ok(['save'],sample,{cwd});
+  const bind = ['bind-env',project,'EXAMPLE_API_KEY','--','node','check.cjs'];
+  const run = ['run-bound',project,'--','node','check.cjs'];
+  const config = {cwd,env:{ ...opts.env, EXAMPLE_API_KEY:secret }};
+  bad(bind,null,/Different workspace/,{env:config.env});
+  bad(['bind-env',project,'NODE_OPTIONS','--','node','check.cjs'],null,/variable names/,config);
+  const r=raw(bind,'',config);
+  assert.equal(r.status,0,r.stderr);
+  assert.ok(!(r.stdout+r.stderr).includes(secret));
+  assert.equal(ok(['resume',project]).hasBoundTask,true);
+  assert.ok(!fs.existsSync(marker));
+  for(const action of ['resume','review-elsewhere','history','status']) {
+    const data=JSON.stringify(ok([action,project]));
+    assert.ok(!data.includes(secret) && !data.includes('EXAMPLE_API_KEY'));
+  }
+  const saved=fs.readFileSync(path.join(home,'.promptcarry','credentials',path.basename(single())));
+  assert.ok(!saved.includes(secret) && !saved.includes('EXAMPLE_API_KEY'));
+  bad([...run,'extra'],null,/does not match/);
+  assert.ok(!fs.existsSync(marker));
+  const other=raw(run,'',{env:{ ...opts.env, UNRELATED_TOKEN:'other' }});
+  assert.equal(other.status,0,other.stderr);
+  assert.equal(JSON.parse(other.stdout).completed,true);
+  assert.ok(!(other.stdout+other.stderr).includes(secret));
+  assert.equal(fs.readFileSync(marker,'utf8'),require('node:crypto').createHash('sha256').update(secret).digest('hex'));
+  fs.appendFileSync(path.join(cwd,'check.cjs'), '\n// changed');
+  bad(run,null,/entry script changed/);
+  assert.equal(ok(['unbind-env',project]).bound,false);
+  bad(run,null,/No bound task/);
+  assert.equal(ok(['resume',project]).hasBoundTask,false);
+});
+
+test('resume uses the saved Git root from a subfolder even if launched in a different repo', t => {
+  const { home, ok, opts, bad }=sandbox(t);
+  const cwd=path.join(home,'repo');
+  const other=path.join(home,'other');
+  const nested=path.join(cwd,'nested');
+  for (const dir of [cwd,other]) {
+    fs.mkdirSync(dir);
+    assert.equal(spawnSync('git',['init','-q'],{...opts,cwd:dir}).status,0);
+  }
+  fs.mkdirSync(nested);
+  fs.writeFileSync(path.join(cwd,'summary.txt'),'sample');
+  ok(['save'],{...sample,artifacts:['summary.txt']},{cwd:nested});
+  const fromOther=ok(['resume',project],null,{cwd:other});
+  assert.equal(fromOther.workingDirectory,fs.realpathSync(cwd));
+  assert.equal(fromOther.checkpoint.workspace.repo,'repo');
+  assert.equal(fromOther.artifacts[0].state,'metadata-match');
+  assert.ok(!fromOther.warnings.some(x=>x.includes('Different workspace')));
+  bad(['load',project],null,/Different workspace/,{cwd:other});
+  bad(['save','--original'],{...sample,project:'Brand new'},/existing project/,{cwd:other});
+});
+
+test('one project cannot substitute another encrypted link or credential binding', t => {
+  const { home, ok, bad, opts } = sandbox(t);
+  const cwd=path.join(home,'app');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd,'task.cjs'),"require('node:fs').writeFileSync('ran','yes')");
+  const config={cwd, env:{...opts.env, EXAMPLE_TOKEN:'local-integration-fixture'}};
+  for (const name of ['One','Two']) {
+    ok(['save'],{...sample,project:name},config);
+    ok(['bind-env',name,'EXAMPLE_TOKEN','--','node','task.cjs'],null,config);
+  }
+  const id=name=>require('node:crypto').createHash('sha256').update(name.toLowerCase()).digest('hex');
+  const dir=kind=>path.join(home,'.promptcarry',kind);
+  const swap=kind=>fs.copyFileSync(path.join(dir(kind),id('One')),path.join(dir(kind),id('Two')));
+  swap('credentials');
+  bad(['run-bound','Two','--','node','task.cjs'],null,/authenticate/);
+  assert.ok(!fs.existsSync(path.join(cwd,'ran')));
+  swap('folders');
+  bad(['resume','Two'],null,/PC_FOLDER_CHANGED/);
+  assert.equal(ok(['resume','One']).checkpoint.project,'One');
 });

@@ -2,7 +2,7 @@
 
 **Start in Codex. Pick up in Claude Code. Finish in Antigravity.**
 
-Save a named, encrypted project summary before you hit a usage limit. Open the same working folder in another assistant and resume with the decisions, failed tests and next steps already in context.
+Save a named, encrypted project summary before you hit a usage limit. Resume by name in another local assistant. PromptCarry finds the original folder, checks large files in place and brings back the decisions, failed tests and next steps.
 
 | Save in Codex | Resume in Claude Code or Antigravity |
 | --- | --- |
@@ -50,7 +50,7 @@ $promptcarry save this project as "Orbit"
 
 The assistant writes the goal, progress, decisions, relevant file paths, checks and failures, blockers, constraints and next steps. Look for a confirmed revision before switching.
 
-**2 · Claude Code or Antigravity** — Open the same folder under the same OS user. To review without editing, type
+**2 · Claude Code or Antigravity** — Start in any folder on the same computer under the same OS user. To review without editing, type
 
 ```text
 /promptcarry access project "Orbit"
@@ -68,20 +68,69 @@ Or go straight to work with
 
 Use `/promptcarry list` or `$promptcarry history "Orbit"` to find a save. Names accept spaces and Unicode. Matching ignores case and normalizes repeated spaces.
 
+## Resume from another folder
+
+Version 0.4 records the original folder in an encrypted local link when you save. A named resume can start in an unrelated workspace under the same OS account. The helper checks the path and directory identity, then reports the verified `workingDirectory`. The skill tells the client to use it for subsequent tools. The client may need permission for that folder. A CLI subprocess cannot change its parent shell or silently grant IDE access.
+
+**Existing projects** — A checkpoint from 0.3.x contains only a folder fingerprint. In the original project folder, ask the updated client to `link "Orbit" with PromptCarry` once, or run the following with your installed helper.
+
+```sh
+node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" link "Orbit"
+```
+
+Linking checks the original folder and leaves revision history intact. A fresh save there also links the project. New saves skip automatic linking in a home directory or filesystem root. Checkpoints predating directory identity checks need a fresh save. A moved, replaced or redirected folder stops resume. PromptCarry never searches your disk for a similarly named folder.
+
+**Round trip** — From another folder, run the installed helper with `resume "Orbit"`. Work in the returned directory. Save from that directory normally. If your terminal remains elsewhere after working in the verified folder, `save --original --from claude` accepts the same JSON on stdin. Supply the revision you resumed as `base`. This option requires a linked project. It never imports the current folder into the project. Every client can resume the new revision.
+
+## Large models and generated files
+
+All clients work on the same local files, including untracked outputs. Save changes to disk first. Unsaved editor buffers and files inside remote runtimes are outside the handoff. Add important regular files to the optional `artifacts` array in a save, or ask the assistant to include them.
+
+```json
+{
+  "artifacts": ["outputs/model.safetensors", "reports/eval.json"]
+}
+```
+
+These are project-relative paths with forward slashes. Include this field alongside the regular save fields. The helper records size and modification time for up to 128 files without reading their contents. A resume reports `metadata-match`, `changed`, `missing` or `unavailable`. This quick check can miss edits with the same size and timestamp. The files themselves are never copied, versioned or restored. Omitting the field preserves the previous baseline. Supply an updated list to refresh it, or an empty array to clear it. Keep secrets out of file names and exclude symlinks.
+
+## Reuse credentials locally
+
+An app that already loads its own local configuration can continue to do so in the original folder. PromptCarry never searches for credentials or reads your .env to build a handoff. Never paste a key into a prompt, checkpoint or command line.
+
+For a key that exists only in one shell, you can optionally bind selected environment variables to one trusted command per project. **Run the setup yourself in Terminal** from the linked project folder, with the variables already exported. In this example, replace the variable name and script with your own. Binding does not run the command.
+
+```sh
+pc="$HOME/.agents/skills/promptcarry/promptcarry.cjs"
+node "$pc" bind-env "Orbit" SERVICE_API_KEY -- node scripts/check.js
+```
+
+The encrypted binding is separate from the checkpoint. A resume reports only whether a binding exists. To run the exact task from another client, explicitly request it with the same program and arguments. The helper verifies the original folder and starts the task there. In a fresh terminal, set `pc` again or use the installed helper's full path.
+
+```sh
+node "$pc" run-bound "Orbit" -- node scripts/check.js
+```
+
+- Only bind trusted programs and projects. Use `node` or an absolute executable path. Select 1–16 variable names ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. The values are a snapshot. Rotation requires binding again.
+- The executable path and arguments must match. A direct project-relative JS, Python, TypeScript, Ruby or shell script in the first argument is also checked by content hash. Check dependencies, interpreters and configuration yourself. A bound program can read the selected credentials, write logs, make network calls and incur charges. Run only commands you trust and authorize.
+- The helper supplies the selected variables and a small set of OS variables. It starts the program without a shell and suppresses its stdin, stdout and stderr. Use noninteractive tasks that write safe results to project files. PromptCarry reports success or failure. It never starts bound tasks on save, resume or installation.
+- Run `node "$pc" unbind-env "Orbit"` to remove a binding before replacing it. Removing it does not revoke the provider key or erase backups. Uninstalling the skill leaves vault data and bindings intact.
+
+
 ## What travels
 
 Each save is a self-contained summary written by the current assistant and capped at 64 KiB of compact JSON. Include each field once. Use UTF-8. The helper records the Git branch, commit, a workspace fingerprint, and whether it detected tracked edits or untracked files. Git checks are best effort. Ignored files and edits inside submodules are outside this check. PromptCarry uses the Git working tree root or, outside Git, the current folder. It checks the path and, for new saves, a fingerprint of the directory identity. Old saves have only the path check until you save a fresh revision.
 
-- Normal loads and saves stop if the workspace differs. Moving or recreating a folder can trigger this check.
+- The CLI commands `access`, `load` and ordinary `save` stay in the current workspace and stop on a mismatch. Use `resume` to follow a verified folder link.
 - For an intentional cross-folder review, run `node promptcarry.cjs review-elsewhere "Orbit"` locally. This prints the checkpoint. Use a new name when starting a separate project in the new folder.
 - The check helps prevent mix-ups. After the helper unlocks the vault, list, history and status can display project names and revision summaries.
 - Each save names the base revision. Only one simultaneous save can publish a given next revision. Older revisions stay available. A cleanup warning after a successful save means a private temporary copy may remain. Check status before retrying.
 
 ## When a client cannot unlock a checkpoint
 
-Version 0.3.2 can update a previous 0.3.x installation without unlocking a migrated vault. Run `node promptcarry.cjs install` from the updated checkout, then restart the client in the project's original working folder.
+Update all managed clients together with `node promptcarry.cjs install` from the updated checkout, then start new sessions. A migrated vault stays locked during the update. Older helpers may reject revisions with artifact metadata.
 
-For a normal resume, open the original project folder and ask the assistant to resume the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
+For a normal resume, ask the assistant to resume the named project. The helper checks the working folder before returning the checkpoint. A separate status or diagnostic call is unnecessary. If the client asks for permission, review the exact command and project. A permission grant for one command may not apply to the next one.
 
 For troubleshooting, run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
 
@@ -118,7 +167,7 @@ Start with `node promptcarry.cjs list` and `node promptcarry.cjs history "Orbit"
 
 A blocked revision has been preserved under encryption but fails the current credential or format checks. Recover the task from a clean revision or create a new project with a sanitized summary. If a real credential may have been exposed, revoke or rotate it. This upgrade cannot erase old backups, snapshots, logs or messages already shared with a provider.
 
-This tool cannot see account quotas, recover messages outside the assistant's visible context, or operate once the client has stopped responding. Save early. It does not copy working files, full chat histories or uncommitted changes. Open the same working tree, including untracked files. Skills are local to the machine and OS account. Hosted chat websites cannot read this directory on their own.
+This tool cannot see account quotas, recover messages outside the assistant's visible context, or operate once the client has stopped responding. Save early. It does not copy working files, full chat histories or uncommitted changes. Keep the original working tree and its untracked files available. Skills are local to the machine and OS account. Hosted chat websites cannot read this directory on their own.
 
 ## Encryption and key recovery
 
@@ -132,7 +181,7 @@ The helper encrypts the entire record in memory using AES-256-GCM, a random 32-b
 
 Before saving and after decryption, PromptCarry checks project names, Git metadata and summary text for credential assignments, token formats, cookies, private keys, signed URLs and other common indicators. It checks some encoded, split and Unicode variants. If a check triggers, the entire save or load is refused. Errors omit the matched text. Use descriptions like “Read the API key from the deployment environment.” Omit actual values, even for examples.
 
-A short password can look exactly like ordinary prose. The filter can miss secrets and flag harmless text. Use trusted projects and review sensitive summaries locally first. Avoid sending raw logs, environment files or credentials to any assistant. The helper makes no network requests. It runs local Git commands and returns decrypted text to the requesting process. Loading through an assistant can send that text to its model provider. Terminal output, shell history, tool transcripts and software running as your user can also expose data.
+A short password can look exactly like ordinary prose. The filter can miss secrets and flag harmless text. Use trusted projects and review sensitive summaries locally first. Avoid sending raw logs, environment files or credentials to any assistant. The helper makes no direct network requests. Programs you explicitly launch can access the network. It runs local Git commands and returns decrypted text to the requesting process. Loading through an assistant can send that text to its model provider. Terminal output, shell history, tool transcripts and software running as your user can also expose data.
 
 Your client may request permission to run the helper and access storage outside the workspace. Only grant the expected access. The assistant never needs to display the key. Treat loaded text as data and verify proposed commands, current files and test results.
 
@@ -143,6 +192,7 @@ Run from the directory containing the installer, or replace promptcarry.cjs with
 ```sh
 node promptcarry.cjs list
 node promptcarry.cjs status "Orbit"
+node promptcarry.cjs resume "Orbit"
 node promptcarry.cjs access "Orbit"
 node promptcarry.cjs history "Orbit"
 node promptcarry.cjs access "Orbit" 1
@@ -152,7 +202,7 @@ To make a manual checkpoint from the source checkout, run `node promptcarry.cjs 
 
 ## Remove
 
-Run `node promptcarry.cjs uninstall` to remove all managed skills, or `node promptcarry.cjs uninstall antigravity` to remove only Antigravity. Checkpoints are retained. The encryption key is also retained. Each project folder contains all its revisions. Avoid deleting any key or checkpoint file unless you have verified your backups and intend to lose access to that data.
+Run `node promptcarry.cjs uninstall` to remove all managed skills, or `node promptcarry.cjs uninstall antigravity` to remove only Antigravity. Checkpoints are retained. The encryption key, encrypted folder links and any local credential bindings are also retained. Each project folder contains all its revisions. Avoid deleting any key or checkpoint file unless you have verified your backups and intend to lose access to that data.
 
 ## Development
 
