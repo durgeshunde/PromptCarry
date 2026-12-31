@@ -423,7 +423,7 @@ test('installer rolls back an interrupted second-client file operation', (t) => 
       ...env,
       HOME: home,
       USERPROFILE: home,
-      NODE_OPTIONS: (env.NODE_OPTIONS || '') + ' --require "' + hook.replaceAll('\\\\', '/') + '"',
+      NODE_OPTIONS: (env.NODE_OPTIONS || '') + ' --require "' + hook.replaceAll('\\', '/') + '"',
     },
   });
   assert.deepEqual(

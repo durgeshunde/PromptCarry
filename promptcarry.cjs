@@ -910,6 +910,17 @@ function within(root, child) {
   const rel = path.relative(root, child);
   return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
 }
+// Git for Windows can report forward slashes and long names while Node
+// starts in a short (8.3) path. Keep the raw Git root in the fingerprint.
+// Use the corresponding ancestor of the verified working path for tools.
+function toolRoot(root, work) {
+  if (process.platform !== 'win32') return root;
+  const real = fs.realpathSync.native(root);
+  for (let folder = work; ; folder = path.dirname(folder)) {
+    if (fs.realpathSync.native(folder) === real) return folder;
+    if (folder === path.dirname(folder)) fail('Working directory is outside the project.');
+  }
+}
 function projectLink(dir, w, root) {
   const file = bindingFile('folders', dir, true);
   guardPath(root);
@@ -919,7 +930,7 @@ function projectLink(dir, w, root) {
   // directory must never move it. Old links contain only an absolute root.
   if (statIfPresent(file)) return linkedLocation(dir, w);
   const work = fs.realpathSync(process.cwd());
-  if (!within(root, work)) fail('Working directory is outside the project.');
+  if (!within(toolRoot(root, work), work)) fail('Working directory is outside the project.');
   guardPath(work);
   const location = { root, work, id: folderId(work) };
   const data = root === work ? root : JSON.stringify(location);
@@ -936,11 +947,11 @@ function linkedLocation(dir, w) {
       ? { root: data, work: data, id: w.folderId }
       : parseDocument(Buffer.from(data));
     const { root, work, id } = location;
-    if (!path.isAbsolute(root) || !path.isAbsolute(work) || !within(root, work) ||
+    if (!path.isAbsolute(root) || !path.isAbsolute(work) || !within(toolRoot(root, work), work) ||
         digest(root) !== w.location || !w.folderId || !id) fail('Invalid folder.');
     for (const [folder, expected] of [[root, w.folderId], [work, id]]) {
       guardPath(folder);
-      if (!fs.lstatSync(folder).isDirectory() || fs.realpathSync(folder) !== folder ||
+      if (!fs.lstatSync(folder).isDirectory() || fs.realpathSync(folder) !== path.normalize(folder) ||
           folderId(folder) !== expected) fail('Invalid folder.');
     }
     return location;
@@ -953,7 +964,7 @@ function linkedLocation(dir, w) {
 // must set its tools' working directory from our verified result.
 function enterOriginal(dir, w, requireLink = false, exact = false) {
   const location = linkedLocation(dir, w);
-  if (location) process.chdir(exact ? location.work : location.root);
+  if (location) process.chdir(exact ? location.work : toolRoot(location.root, location.work));
   else if (requireLink)
     fail('[PC_LINK_REQUIRED] Run link from the original project folder once.');
   const current = workspace();
@@ -1381,9 +1392,11 @@ function run(action, input, source, original = false) {
   const result = { checkpoint: record, latest, warnings: notes };
   if (continuing || action === 'resume') {
     guardPath(now.root);
-    result.workingDirectory = continuing ? process.cwd() : now.root;
+    const root = toolRoot(now.root, fs.realpathSync(process.cwd()));
+    guardPath(root);
+    result.workingDirectory = continuing ? process.cwd() : root;
     if (continuing) {
-      result.projectRoot = now.root;
+      result.projectRoot = root;
       result.base = latest;
     }
     result.artifacts = artifactReport(now.root, record.artifacts, ggufIndex(dir, now));
