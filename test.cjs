@@ -458,7 +458,9 @@ test('installed examples in every skill use the right helper, valid JSON and cli
   })) {
     const dir = path.join(home, folder, 'skills', 'promptcarry');
     const skill = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
-    const snippets = Array.from(skill.matchAll(/~~~sh\n([^\n]+)\n([\s\S]*?)\nPC_INPUT\n~~~/g));
+    assert.ok(skill.includes('promptcarry.cjs" doctor'));
+    assert.match(skill, /Never retry a denied or cancelled prompt/);
+    const snippets = Array.from(skill.matchAll(/~~~sh\n([^\n]+<<'PC_INPUT')\n([\s\S]*?)\nPC_INPUT\n~~~/g));
     assert.equal(snippets.length, 2);
     for (const [i, [, line, body]] of snippets.entries()) {
       const operation = i === 0 ? ['status'] : ['save', '--from', source];
@@ -820,4 +822,91 @@ test('macOS Keychain command protocol uses stdin and fails closed if the item be
   assert.match(blocked.stderr, /unlock/);
   assert.ok(!fs.existsSync(item));
   assert.ok(!fs.existsSync(path.join(home, '.promptcarry-keys')));
+});
+
+test('doctor is read-only, including an unused account and an interrupted migration', (t) => {
+  const { home, ok, bad } = sandbox(t);
+  assert.equal(ok(['doctor']).code, 'PC_NO_VAULT');
+  bad(['doctor', 'Orbit'], null, /no arguments/);
+  assert.deepEqual(fs.readdirSync(home), []);
+  ok(['save'], sample);
+  const marker = path.join(home, '.promptcarry', 'key-id');
+  assert.equal(ok(['doctor']).code, 'PC_UNLOCK_OK');
+  fs.renameSync(marker, path.join(home, '.promptcarry', 'migration-pending'));
+  bad(['doctor'], null, /PC_MIGRATION_REQUIRED/);
+  assert.ok(!fs.existsSync(marker));
+});
+
+test('a denied project directory is never reported as a new project', (t) => {
+  const { home, ok, bad, opts } = sandbox(t);
+  ok(['save'], sample);
+  const shim = path.join(home, 'permission.cjs');
+  fs.writeFileSync(shim, [
+    "const fs=require('node:fs'), path=require('node:path'), stat=fs.lstatSync;",
+    "fs.lstatSync=(file,...args)=>{if(path.basename(path.dirname(file))==='projects')",
+    "throw Object.assign(Error('sensitive'),{code:'EACCES'});return stat(file,...args)};",
+  ].join('\n'));
+  const config = { env: { ...opts.env,
+    NODE_OPTIONS: (opts.env.NODE_OPTIONS || '') + ' --require "' + shim.replaceAll('\\','/') + '"' } };
+  const error = bad(['status', project], null, /PC_STORAGE_ACCESS/, config);
+  assert.ok(!error.includes('sensitive'));
+});
+
+test('macOS restricted status, one authorized read and key mismatch preserve encrypted data', (t) => {
+  const { home, opts, ok, raw, single } = sandbox(t);
+  // Create a synthetic file-backed fixture first, then simulate Keychain with that same random key.
+  ok(['save'], sample);
+  const file = path.join(single(), '1.json');
+  const original = fs.readFileSync(file);
+  const keyFile = path.join(home, '.promptcarry-keys', 'v1');
+  const key = fs.readFileSync(keyFile);
+  const marker = path.join(home, '.promptcarry', 'key-id');
+  const id = fs.readFileSync(marker);
+  const hook = path.join(home, 'macos.cjs');
+  fs.writeFileSync(hook, [
+    "Object.defineProperty(process,'platform',{value:'darwin'});",
+    "const fs=require('node:fs'),cp=require('node:child_process'),exec=cp.execFileSync;",
+    "cp.execFileSync=(file,args,opts)=>{",
+    "if(file!=='/usr/bin/security')return exec(file,args,opts);",
+    "fs.appendFileSync('calls',args[0]+'\\n');",
+    "const mode=process.env.STUB_RESULT;",
+    "if(mode==='ok')return fs.readFileSync('.promptcarry-keys/v1').toString('hex');",
+    "if(mode==='invalid')return 'sensitive';",
+    "if(mode==='wrong')return 'aa'.repeat(32);",
+    "throw Object.assign(Error('sensitive'),{status:Number(mode),code:mode,stderr:'sensitive'});};",
+  ].join('\n'));
+  const run = (mode, args, input = '') => raw(args, input, {
+    env: { ...opts.env, STUB_RESULT: mode, NODE_OPTIONS: '--require "' + hook.replaceAll('\\','/') + '"' },
+  });
+  const calls = path.join(home, 'calls');
+  assert.equal(run('EPERM', ['install']).status, 0);
+  assert.equal(JSON.parse(run('EPERM', ['status', 'New']).stdout).revision, 0);
+  assert.ok(!fs.existsSync(calls));
+  const query = JSON.stringify({ project });
+  for (const [mode, code] of [
+    ['EPERM', 'PC_KEYCHAIN_ACCESS'], ['36', 'PC_KEYCHAIN_ACCESS'],
+    ['51', 'PC_KEYCHAIN_DENIED'], ['128', 'PC_KEYCHAIN_CANCELLED'],
+    ['44', 'PC_KEYCHAIN_NOT_FOUND'], ['ETIMEDOUT', 'PC_KEYCHAIN_TIMEOUT'],
+    ['1', 'PC_KEYCHAIN_UNAVAILABLE'], ['wrong', 'PC_KEY_MISMATCH'],
+    ['invalid', 'PC_KEYCHAIN_INVALID'],
+  ]) {
+    fs.writeFileSync(calls, '');
+    for (const op of ['status', 'access', 'doctor']) {
+      const result = run(mode, [op], query);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.ok(result.stderr.includes(code), result.stderr);
+      for (const privateText of ['sensitive', project, sample.goal, id.toString(), key.toString('hex')])
+        assert.ok(!result.stderr.includes(privateText));
+    }
+    assert.equal(fs.readFileSync(calls, 'utf8'), 'find-generic-password\n'.repeat(3));
+  }
+  const report = JSON.parse(run('ok', ['doctor']).stdout);
+  assert.equal(report.code, 'PC_UNLOCK_OK');
+  assert.deepEqual(Object.keys(report).sort(), ['backend','code','version']);
+  assert.equal(JSON.parse(run('ok', ['status'], query).stdout).revision, 1);
+  assert.equal(JSON.parse(run('ok', ['access'], query).stdout).checkpoint.goal, sample.goal);
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.deepEqual(fs.readFileSync(keyFile), key);
+  assert.deepEqual(fs.readFileSync(marker), id);
 });

@@ -12,7 +12,7 @@ const vault = path.join(home, '.promptcarry', 'projects');
 const targets = { codex: '.agents', claude: '.claude', antigravity: '.gemini/config' };
 const fields = ['goal', 'progress', 'decisions', 'files', 'checks', 'blockers', 'constraints', 'next'];
 const digest = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const version = '0.3.0';
+const version = '0.3.1';
 const fail = (message) => {
   throw new Error(message);
 };
@@ -38,7 +38,19 @@ description: Save a named project handoff before a usage limit, resume a saved P
 
 Run the helper from the user's current workspace. In a POSIX shell use
 ${command}
-followed by an operation. On Windows PowerShell use the same quoted path, with a single-quoted here-string piped into node for JSON and UTF-8 output encoding. If local permissions block the operation, ask for access to the specific skill or ~/.promptcarry directory. Never bypass the sandbox. The helper handles encryption. On macOS it uses Keychain. Elsewhere it also needs its private key directory ~/.promptcarry-keys. Never inspect, copy, print or request key material. If a key is missing, migration is pending or access fails, stop and tell the user. Never try an older helper. Never install packages or upload data to perform a handoff.
+followed by an operation. On Windows PowerShell use the same quoted path, with a single-quoted here-string piped into node for JSON and UTF-8 output encoding. Never bypass the sandbox. Never install packages or upload data to perform a handoff. Never inspect, copy, print or request key material, run Keychain commands directly, or switch to an older helper.
+
+## Local permissions
+
+For a save or resume, first confirm the intended project folder is open. If no workspace is open, ask the user to open it. Working in the wrong folder and being unable to unlock the vault are separate issues.
+
+The helper uses ~/.promptcarry and the macOS Keychain, or ~/.promptcarry-keys on other systems. If a requested read fails with PC_KEYCHAIN_ACCESS or PC_STORAGE_ACCESS, use the client's normal permission prompt if available. Request approval once for only the same read command with the same project and arguments. Never retry a denied or cancelled prompt. Never disable protections, request blanket access or automatically retry a write. If authorization is unavailable or the error persists, stop and offer this read-only check for the user to run in their local terminal.
+
+~~~sh
+${command} doctor
+~~~
+
+Only ask for the diagnostic code. Never ask for checkpoint text. If doctor succeeds in Terminal but the client still fails, explain that the client may have different permissions or a different user environment. If the key is missing, invalid, mismatched, or migration is pending, stop and report the exact code. Do not reset the vault or assume the project is absent.
 
 ## Save or update
 
@@ -172,6 +184,13 @@ function install(mode, only) {
     }
     if (mode !== 'migrate') updateSkills(mode, only);
     if (mode === 'uninstall') return;
+    // An already migrated vault needs no key access for a skill update.
+    if (mode === 'install' && hasVault() && statIfPresent(keyId) && !statIfPresent(pending)) {
+      readMarker(keyId);
+      console.log('Existing vault left untouched. Run doctor to check key access.');
+      console.log('Start a new session in the same project folder.');
+      return;
+    }
     let report;
     try {
       report = migrate();
@@ -455,8 +474,9 @@ function payload(input) {
   return output;
 }
 function revisions(dir) {
-  if (!fs.existsSync(dir)) return [];
-  if (!fs.lstatSync(dir).isDirectory()) fail('Invalid project directory.');
+  const st = statIfPresent(dir);
+  if (!st) return [];
+  if (!st.isDirectory()) fail('Invalid project directory.');
   return fs
     .readdirSync(dir)
     .filter((f) => /^[1-9]\d*\.json$/.test(f))
@@ -545,6 +565,27 @@ function publish(file, bytes, replace = false) {
   return true;
 }
 
+// Never forward security tool errors. They can include sensitive input or output.
+function keyError(code, advice) {
+  fail('Cannot unlock PromptCarry. [' + code + '] ' + advice);
+}
+function keychainFailure(e) {
+  const advice = 'Run this helper with doctor in macOS Terminal under the same user.';
+  if (e.code === 'ETIMEDOUT')
+    keyError('PC_KEYCHAIN_TIMEOUT', 'Keychain timed out. ' + advice);
+  if (e.code === 'ENOENT')
+    keyError('PC_KEYCHAIN_TOOL', 'The macOS security tool is unavailable.');
+  if (e.status === 44)
+    keyError('PC_KEYCHAIN_NOT_FOUND', 'The Keychain item is not visible here. ' + advice + ' Do not reset the key.');
+  if (e.status === 128 || /user cancel/i.test(e.stderr || ''))
+    keyError('PC_KEYCHAIN_CANCELLED', 'The Keychain request was cancelled. No automatic retry.');
+  if (e.status === 51 || /authorization failed|authentication failed/i.test(e.stderr || ''))
+    keyError('PC_KEYCHAIN_DENIED', 'Keychain authorization failed. ' + advice);
+  if (['EPERM', 'EACCES'].includes(e.code) || [36, 30].includes(e.status) ||
+      /interaction is not allowed|operation not permitted|missing entitlement/i.test(e.stderr || ''))
+    keyError('PC_KEYCHAIN_ACCESS', 'Keychain access or interaction is restricted in this session. ' + advice);
+  keyError('PC_KEYCHAIN_UNAVAILABLE', 'Keychain lookup failed. ' + advice);
+}
 function keychain(create) {
   const selector = ['-s', 'org.promptcarry.v1', '-a', 'promptcarry'];
   const invoke = (args, input) =>
@@ -560,18 +601,24 @@ function keychain(create) {
   try {
     value = find();
   } catch (e) {
-    if (!create || e.status !== 44) throw e; // errSecItemNotFound
+    if (!create || e.status !== 44) keychainFailure(e); // errSecItemNotFound
     // Only generated hex goes to stdin. Never put key bytes in argv or overwrite a concurrent winner.
     const command =
       'add-generic-password ' + selector.join(' ') + ' -w ' + crypto.randomBytes(32).toString('hex');
+    let addError;
     try {
       invoke(['-i'], command + '\n');
-    } catch {
-      /* A concurrent add may have succeeded. */
+    } catch (err) {
+      addError = err; // A concurrent add may have succeeded.
     }
-    value = find();
+    try {
+      value = find();
+    } catch (err) {
+      keychainFailure(addError || err);
+    }
   }
-  if (!/^[0-9a-f]{64}$/.test(value)) fail('Bad key.');
+  if (!/^[0-9a-f]{64}$/.test(value))
+    keyError('PC_KEYCHAIN_INVALID', 'Unexpected Keychain item format. Preserve the original item.');
   return Buffer.from(value, 'hex');
 }
 function checkPrivate(st) {
@@ -591,22 +638,41 @@ function fileKey(create) {
   checkPrivate(st);
   return fs.readFileSync(file);
 }
+function readMarker(marker) {
+  let value;
+  try {
+    const st = fs.lstatSync(marker);
+    if (st.isFile() && st.size === 64) value = fs.readFileSync(marker, 'utf8');
+  } catch (e) {
+    if (['EACCES', 'EPERM'].includes(e.code)) throw e;
+  }
+  if (!value || !/^[0-9a-f]{64}$/.test(value))
+    keyError('PC_KEY_ID_INVALID', 'Key metadata is unreadable or invalid. Preserve the original vault.');
+  return value;
+}
 function unlock(marker, create = false) {
   if (vaultKey) return vaultKey;
-  try {
-    const key = process.platform === 'darwin' ? keychain(create) : fileKey(create);
-    if (key.length !== 32) fail('Bad key.');
-    const id = digest(key);
-    if (create) publish(marker, id);
-    const st = fs.lstatSync(marker);
-    if (!st.isFile() || st.size !== 64 || fs.readFileSync(marker, 'utf8') !== id) fail('Wrong key.');
-    vaultKey = key;
-    return key;
-  } catch {
-    fail(
-      'Cannot unlock PromptCarry. Check key access and permissions or restore the original key and key-id. No replacement key will be used for an existing vault.',
-    );
+  const existing = create ? null : readMarker(marker);
+  let key;
+  if (process.platform === 'darwin') {
+    key = keychain(create);
+  } else {
+    try {
+      key = fileKey(create);
+    } catch (e) {
+      if (e.code === 'ENOENT')
+        keyError('PC_KEY_FILE_MISSING', 'The original key file is unavailable. Do not create a replacement.');
+      if (['EACCES', 'EPERM'].includes(e.code)) throw e;
+      keyError('PC_KEY_FILE_INVALID', 'Check the key file, its owner and private permissions.');
+    }
   }
+  if (key.length !== 32) keyError('PC_KEY_INVALID', 'Unexpected key length.');
+  const id = digest(key);
+  if (create) publish(marker, id);
+  if ((existing || readMarker(marker)) !== id)
+    keyError('PC_KEY_MISMATCH', 'This key does not match this vault. Preserve both and verify the original account and backup.');
+  vaultKey = key;
+  return key;
 }
 function context(dir, n) {
   return Buffer.from('PC01/' + path.basename(dir) + '/' + n);
@@ -634,18 +700,26 @@ function readBytes(file) {
 }
 function needsMigration() {
   fail(
-    'Vault is not ready. Run the latest PromptCarry installer for all clients to complete migration or restore missing key metadata.',
+    '[PC_MIGRATION_REQUIRED] Vault is not ready. Check migration status and preserve the original key metadata before running the latest installer.',
   );
 }
-function openVault(create) {
+function vaultReady() {
   if (statIfPresent(pending)) needsMigration();
-  if (!statIfPresent(keyId)) {
-    const populated = fs.readdirSync(vault).length > 0;
-    // Another first writer might have just finished initializing this vault.
-    if (populated && !statIfPresent(keyId)) needsMigration();
-    if (!populated && !create) return;
-  }
-  unlock(keyId, create && !statIfPresent(keyId));
+  if (statIfPresent(keyId)) return true;
+  const populated = fs.readdirSync(vault).some((name) => name !== '.DS_Store');
+  // A concurrent first writer may have initialized the vault in the meantime.
+  if (statIfPresent(keyId)) return true;
+  if (populated) needsMigration();
+  return false;
+}
+function doctor() {
+  const ready = hasVault() && vaultReady();
+  if (ready) unlock(keyId);
+  return {
+    version,
+    backend: process.platform === 'darwin' ? 'macOS Keychain' : 'private key file',
+    code: ready ? 'PC_UNLOCK_OK' : 'PC_NO_VAULT',
+  };
 }
 
 // Run under the installer lock, with the old clients stopped. A failed pass can
@@ -765,9 +839,10 @@ function inspectRevision(dir, n) {
 }
 function run(action, input, source) {
   const exists = hasVault();
-  if (exists) openVault(false);
+  const ready = exists && vaultReady();
   if (action === 'list') {
     if (!exists) return [];
+    if (ready) unlock(keyId);
     return fs
       .readdirSync(vault)
       .filter((x) => /^[a-f0-9]{64}$/.test(x))
@@ -803,8 +878,10 @@ function run(action, input, source) {
   const dir = path.join(vault, digest(project.toLowerCase()));
   const ids = revisions(dir),
     latest = ids[0] || 0;
+  // Looking up a new name does not require decrypting unrelated projects.
+  if (action === 'status' && !latest) return { project, revision: 0 };
+  if (latest || (ready && action === 'save')) unlock(keyId);
   if (action === 'status') {
-    if (!latest) return { project, revision: 0 };
     const record = read(dir, latest);
     return { ...summary(record), warnings: warnings(record.workspace, workspace()) };
   }
@@ -829,7 +906,7 @@ function run(action, input, source) {
     if (Buffer.byteLength(data) > 65536) fail('Checkpoint too large. Keep it under 64 KiB.');
     privateDir(path.dirname(vault));
     privateDir(vault);
-    openVault(true);
+    unlock(keyId, !vaultReady());
     const encrypted = seal(dir, record.revision, Buffer.from(data));
     privateDir(dir);
     if (!publish(path.join(dir, record.revision + '.json'), encrypted))
@@ -858,9 +935,13 @@ async function main() {
     return console.log(
       'PromptCarry ' +
         version +
-        '\ninstall [codex|claude|antigravity] · migrate · uninstall [codex|claude|antigravity] · list · status NAME · access NAME [REV] · review-elsewhere NAME [REV] · history NAME · save [--from codex|claude|antigravity] < checkpoint.json',
+        '\ninstall [codex|claude|antigravity] · doctor · migrate · uninstall [codex|claude|antigravity] · list · status NAME · access NAME [REV] · review-elsewhere NAME [REV] · history NAME · save [--from codex|claude|antigravity] < checkpoint.json',
     );
   if (action === '--version') return console.log(version);
+  if (action === 'doctor') {
+    if (args.length) fail('doctor takes no arguments.');
+    return console.log(JSON.stringify(doctor()));
+  }
   if (action === 'migrate') {
     if (args.length) fail('migrate takes no arguments.');
     return install(action);
@@ -911,6 +992,9 @@ async function main() {
   console.log(JSON.stringify(run(action, input, source), null, 2));
 }
 main().catch((e) => {
-  console.error('PromptCarry: ' + e.message);
+  const message = ['EACCES', 'EPERM'].includes(e.code)
+    ? '[PC_STORAGE_ACCESS] Local file access is restricted. Check the permissions for this operation.'
+    : e.message;
+  console.error('PromptCarry: ' + message);
   process.exitCode = 1;
 });

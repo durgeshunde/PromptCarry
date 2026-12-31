@@ -77,6 +77,36 @@ Each save is a self-contained summary written by the current assistant and cappe
 - The check helps prevent mix-ups. After the helper unlocks the vault, list, history and status can display project names and revision summaries.
 - Each save names the base revision. Only one simultaneous save can publish a given next revision. Older revisions stay available. A cleanup warning after a successful save means a private temporary copy may remain. Check status before retrying.
 
+## When a client cannot unlock a checkpoint
+
+Version 0.3.1 can update an existing 0.3.0 installation without unlocking a migrated vault. Run `node promptcarry.cjs install` from the updated checkout, then restart the client in the project's original working folder.
+
+Run the installed helper's **read-only** diagnostic in your local terminal. This example uses Antigravity on macOS.
+
+```sh
+node "$HOME/.gemini/config/skills/promptcarry/promptcarry.cjs" doctor
+```
+
+For Codex or Claude Code, substitute the corresponding folder from the table above. The check compares the existing key with the vault's key identifier. It does not create a key, read checkpoint contents or print project names. It can trigger the system's normal Keychain prompt. Share only the result code when reporting problems.
+
+| Result | Next step |
+| --- | --- |
+| `PC_UNLOCK_OK` | This process can unlock the vault. Run `status` for the project in its original folder. If only the client fails, check its account, home directory and local permission prompts. |
+| `PC_NO_VAULT` | No initialized vault is visible here. Check that you are on the original computer under the original user. |
+| `PC_KEYCHAIN_ACCESS` or `PC_STORAGE_ACCESS` | If the client offers an approval prompt, review the specific read command. Keep the sandbox enabled. |
+| `PC_KEYCHAIN_DENIED`, `PC_KEYCHAIN_CANCELLED` or `PC_KEYCHAIN_TIMEOUT` | Resolve the prompt locally before trying again. |
+| `PC_KEYCHAIN_NOT_FOUND` or `PC_KEY_FILE_MISSING` | The original key is unavailable to this process. Verify the account and key access before considering a backup. |
+| `PC_KEY_MISMATCH`, `PC_KEY_ID_INVALID` or `PC_KEYCHAIN_INVALID` | Stop. Preserve both the vault and original key. Check that they belong together. |
+| `PC_MIGRATION_REQUIRED` | Check the interrupted upgrade instructions below. |
+
+If a client cannot be authorized, you can still check the project in Terminal. Replace `Orbit` with your project name. A successful status check does not send the checkpoint to an assistant.
+
+```sh
+node "$HOME/.gemini/config/skills/promptcarry/promptcarry.cjs" status "Orbit"
+```
+
+Do not delete key metadata, reset Keychain or switch to plaintext. Opening a project folder addresses a workspace warning. It cannot grant Keychain access.
+
 ## Recover a handoff
 
 Start with `node promptcarry.cjs list` and `node promptcarry.cjs history "Orbit"`. Unreadable checkpoints are marked individually. Read a known good revision explicitly with `node promptcarry.cjs access "Orbit" 1`. A broken latest revision blocks new saves under that name. Back up the affected directory before making manual repairs or use a fresh name. The tool never silently rolls back your work.
