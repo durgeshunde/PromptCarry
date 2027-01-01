@@ -1676,6 +1676,6 @@ test('installed shell examples save and continue a UTF-8 project across clients'
     const result = invoke(client, 'continue', home);
     assert.equal(result.base, 1);
     assert.equal(result.checkpoint.project, name);
-    assert.equal(result.workingDirectory, fs.realpathSync(folder));
+    assert.equal(fs.realpathSync.native(result.workingDirectory), fs.realpathSync.native(folder));
   }
 });
