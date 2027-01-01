@@ -8,32 +8,40 @@ Running low on Codex usage? Save your place and keep working in Antigravity or C
 
 ## Install
 
-Paste this into a coding assistant that can run commands on your computer.
+Paste this into a coding assistant with terminal access **on the computer where you use your AI clients**.
 
 ```text
-Install https://github.com/durgeshunde/PromptCarry for Codex, Claude Code and Antigravity on this computer. Verify all three installations.
+Install or update https://github.com/durgeshunde/PromptCarry on this computer.
+Read AGENTS.md first. Detect my OS and shell, then install and verify the
+personal skills for Codex, Claude Code and Antigravity. Report each result.
+Leave my project files alone.
 ```
 
-Prefer a terminal? Use Git and Node.js 18.20 or newer.
+**Already installed?** [Update your installed copies](docs/guide.md#update-promptcarry) to get the latest instructions.
 
-**macOS / Linux (Terminal):**
+### Install from a terminal
+
+Check `git --version` and `node --version` first. You need Git and Node.js 18.20 or newer. Use your normal account. No administrator access or npm install is needed.
+
+For a fresh install, start outside your project in a folder where `PromptCarry` does not already exist. Choose one block.
+
+**MacBook / macOS or Linux — Terminal (zsh or Bash)**
 
 ```sh
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry && node PromptCarry/promptcarry.cjs install
 ```
 
-**Windows (PowerShell):**
+**Windows — PowerShell with Windows Node.js**
 
 ```powershell
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry
-if ($LASTEXITCODE -eq 0) { node .\PromptCarry\promptcarry.cjs install }
+if ($LASTEXITCODE -eq 0) {
+  node .\PromptCarry\promptcarry.cjs install
+  if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+} else { throw 'Clone failed' }
 ```
 
-Check `git --version` and `node --version` first. Run locally under your normal OS account, not in a cloud sandbox. No administrator access or npm install is needed.
-
-On Windows PowerShell, from the clean checkout, use `git pull --ff-only` followed by `if ($LASTEXITCODE -eq 0) { node .\promptcarry.cjs install }` instead of the Bash `&&` command.
-
-Start fresh chats after installation. Already installed? Run `git pull --ff-only && node promptcarry.cjs install` from your clean checkout. [Check upgrade instructions first](docs/guide.md#install-from-a-terminal) if you have an unfinished 0.5.0 transfer or older plaintext saves.
+Start a fresh chat in each client after installation. Keep all clients under the same OS account. Windows and WSL have separate home folders.
 
 ## Try a round trip
 

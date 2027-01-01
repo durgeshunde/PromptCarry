@@ -4,36 +4,40 @@
 
 ## Install from chat
 
-Paste this into a coding assistant that can read GitHub and run commands **on your computer**.
+Paste this into a coding assistant with terminal access **on the computer where you use your AI clients**.
 
 ```text
-Install https://github.com/durgeshunde/PromptCarry for Codex, Claude Code and Antigravity on this computer. Verify all three installations.
+Install or update https://github.com/durgeshunde/PromptCarry on this computer.
+Read AGENTS.md first. Detect my OS and shell, then install and verify the
+personal skills for Codex, Claude Code and Antigravity. Report each result.
+Leave my project files alone.
 ```
 
 The assistant may need permission to run the installer and write to your personal skill folders. Opening the link in a browser only shows this page. A cloud workspace installs into its own environment. Start a new session after installation.
 
 ## Install from a terminal
 
-Use Git and a supported release of Node.js (minimum 18.20). Run this in a directory where you want a new `PromptCarry` folder. For an upgrade from 0.2.x, close old sessions first and read the migration note below.
+Already installed? [Read the upgrade notes](#update-promptcarry) first.
 
-**macOS / Linux (Terminal):**
+Check `git --version` and `node --version` first. You need Git and Node.js 18.20 or newer. Use your normal account. No administrator access or npm install is needed.
+
+For a fresh install, start outside your project in a folder where `PromptCarry` does not already exist. Choose one block.
+
+**MacBook / macOS or Linux — Terminal (zsh or Bash)**
 
 ```sh
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry && node PromptCarry/promptcarry.cjs install
 ```
 
-**Windows (PowerShell):**
+**Windows — PowerShell with Windows Node.js**
 
 ```powershell
 git clone --depth 1 https://github.com/durgeshunde/PromptCarry.git PromptCarry
-if ($LASTEXITCODE -eq 0) { node .\PromptCarry\promptcarry.cjs install }
+if ($LASTEXITCODE -eq 0) {
+  node .\PromptCarry\promptcarry.cjs install
+  if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+} else { throw 'Clone failed' }
 ```
-
-Check `git --version` and `node --version` first. Run locally under your normal OS account, not in a cloud sandbox. No administrator access or npm install is needed.
-
-Already downloaded the project? From its root, run `node promptcarry.cjs install`. To upgrade an existing clean clone, run `git pull --ff-only && node promptcarry.cjs install` inside it. See [installation instructions for coding assistants](../AGENTS.md) for verification steps.
-
-On Windows PowerShell, from the clean checkout, use `git pull --ff-only` followed by `if ($LASTEXITCODE -eq 0) { node .\promptcarry.cjs install }` instead of the Bash `&&` command.
 
 PromptCarry requires no npm dependencies, account or daemon. Each AI client uses its own normal sign-in and usage allowance. Start a fresh session in each client. The installer copies itself and a SKILL.md into each default personal skill directory.
 
@@ -43,11 +47,35 @@ PromptCarry requires no npm dependencies, account or daemon. Each AI client uses
 | Claude Code | `~/.claude/skills/promptcarry` | `/promptcarry` |
 | Google Antigravity App, IDE and CLI | `~/.gemini/config/skills/promptcarry` | `/promptcarry` |
 
+For a fresh installation of only one client, append `codex`, `claude` or `antigravity`. The installer refuses to replace unrelated or locally edited skills and rejects redirected skill directories. It stages updates before replacing managed files and tries to restore them on a write error. Use a local filesystem that supports hard links. PromptCarry serializes installs and removals with an empty lock directory. If an interrupted installer leaves `~/.promptcarry-install.lock`, confirm no installer is running and inspect any backup folders before removing that empty directory.
+
+## Update PromptCarry
+
+Finish active saves first. The installed helpers are local copies. Pulling Git changes alone leaves the installed skills unchanged.
+
 **Upgrading from 0.5.0** — Finish any outstanding temporary handoff with the installed 0.5.0 helper before upgrading. The installer stops if it detects unfinished transfer data. It leaves the helper, working copy and journal untouched. Preserve the files and review the [0.5.0 recovery instructions](https://github.com/durgeshunde/PromptCarry/blob/943871990ddc39f7961a81c312cdfa556e34d63a/README.md#commands-and-recovery) if needed. No transfer commands are required for shared-folder work.
 
 **Upgrading from 0.2.x** — Finish active saves and quit old sessions first. Run the command above without a client name. It replaces the managed helpers and encrypts existing revisions in place. Wait for the migration report before restarting your clients. Do not run older downloaded helpers again. They can still write plaintext. If you have important older checkpoints, make a protected backup before upgrading.
 
-For a fresh installation of only one client, append `codex`, `claude` or `antigravity`. The installer refuses to replace unrelated or locally edited skills and rejects redirected skill directories. It stages updates before replacing managed files and tries to restore them on a write error. Use a local filesystem that supports hard links. PromptCarry serializes installs and removals with an empty lock directory. If an interrupted installer leaves `~/.promptcarry-install.lock`, confirm no installer is running and inspect any backup folders before removing that empty directory.
+From your clean PromptCarry checkout on `main`, verify `git remote get-url origin` points to `durgeshunde/PromptCarry` and `git status --short` is empty. If you deleted the checkout, use the fresh installation instructions above in a new folder. Preserve any local changes.
+
+**MacBook / macOS or Linux — Terminal**
+
+```sh
+git pull --ff-only && node promptcarry.cjs install
+```
+
+**Windows — PowerShell**
+
+```powershell
+git pull --ff-only
+if ($LASTEXITCODE -eq 0) {
+  node .\promptcarry.cjs install
+  if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+} else { throw 'Update failed' }
+```
+
+[Verify each installed skill](../AGENTS.md#shell-specific-verification), then start fresh chats. Use the same OS account and environment across clients. Windows and WSL have separate home folders. The `~` paths above are relative to your home directory, available as `$HOME` in PowerShell, zsh and Bash.
 
 ## How it works
 
@@ -145,14 +173,13 @@ An app that already loads its own local configuration can continue to do so in t
 For a key that exists only in one shell, you can optionally bind selected environment variables to one trusted command per project. **Run the setup yourself in Terminal** from the linked project folder, with the variables already exported. In this example, replace the variable name and script with your own. Binding does not run the command.
 
 ```sh
-pc="$HOME/.agents/skills/promptcarry/promptcarry.cjs"
-node "$pc" bind-env "Orbit" SERVICE_API_KEY -- node scripts/check.js
+node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" bind-env "Orbit" SERVICE_API_KEY -- node scripts/check.js
 ```
 
-The encrypted binding is separate from the checkpoint. A resume reports only whether a binding exists. To run the exact task from another client, explicitly request it with the same program and arguments. The helper verifies the original folder and starts the task there. In a fresh terminal, set `pc` again or use the installed helper's full path.
+The encrypted binding is separate from the checkpoint. A resume reports only whether a binding exists. To run the exact task from another client, explicitly request it with the same program and arguments. The helper verifies the original folder and starts the task there.
 
 ```sh
-node "$pc" run-bound "Orbit" -- node scripts/check.js
+node "$HOME/.agents/skills/promptcarry/promptcarry.cjs" run-bound "Orbit" -- node scripts/check.js
 ```
 
 - Only bind trusted programs and projects. Use `node` or an absolute executable path. Select 1–16 variable names ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. The values are a snapshot. Rotation requires binding again.

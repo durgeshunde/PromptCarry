@@ -1645,3 +1645,37 @@ test('installed SKILL.md configures UTF-8 stdin and stdout for Windows PowerShel
     assert.match(text, /\[Console\]::OutputEncoding = \$utf8NoBom/);
   }
 });
+
+test('installed shell examples save and continue a UTF-8 project across clients', t => {
+  const { home, ok, opts } = sandbox(t);
+  ok(['install']);
+  const folder = path.join(home, 'sample project');
+  fs.mkdirSync(folder);
+  const win = process.platform === 'win32';
+  const name = 'Café $5';
+  function invoke(client, operation, cwd) {
+    const dir = path.join(home, client, 'skills', 'promptcarry');
+    const skill = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
+    const blocks = [...skill.matchAll(/~~~(powershell|sh)\n([\s\S]*?)\n~~~/g)];
+    const match = blocks.find(([, shell, body]) =>
+      shell === (win ? 'powershell' : 'sh') && body.includes('promptcarry.cjs" ' + operation));
+    assert.ok(match, operation);
+    const code = match[2].replace('"Orbit"', JSON.stringify(name));
+    const ps = "$ErrorActionPreference = 'Stop'\nif ($HOME -ne $env:USERPROFILE) { throw 'Unexpected home' }\n" +
+      code + '\nexit $LASTEXITCODE';
+    const r = win
+      ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+          Buffer.from(ps, 'utf16le').toString('base64')], { ...opts, cwd })
+      : spawnSync('/bin/sh', ['-c', code], { ...opts, cwd });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  }
+  assert.equal(invoke('.agents', 'status', folder).revision, 0);
+  assert.equal(invoke('.agents', 'save --from codex', folder).revision, 1);
+  for (const client of ['.gemini/config', '.claude']) {
+    const result = invoke(client, 'continue', home);
+    assert.equal(result.base, 1);
+    assert.equal(result.checkpoint.project, name);
+    assert.equal(result.workingDirectory, fs.realpathSync(folder));
+  }
+});
